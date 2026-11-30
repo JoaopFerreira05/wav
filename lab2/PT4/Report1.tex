@@ -144,7 +144,59 @@ Argumento & Descrição \\
 \label{tab:params_quant}
 \end{table}
 
-\section{Exercício 3}
+\section{Exercício 3: Comparação de Imagens (img\_cmp)}
+
+O objetivo deste exercício consistiu no desenvolvimento de um programa, denominado \emph{img\_cmp}, que compara uma imagem com a sua versão original e imprime o erro absoluto máximo por píxel/canal e a relação sinal-ruído de pico (PSNR). Este programa serve para medir a distorção introduzida pelo \emph{img\_quant} e, mais tarde, pelo codec com perdas da Parte III.
+
+\subsection{Implementação}
+
+Tal como nos exercícios anteriores, optou-se por Python com \emph{numpy}, já que ambas as métricas se reduzem a operações vetoriais sobre a diferença entre duas matrizes de píxeis, calculadas de uma só vez sobre toda a imagem. A leitura das imagens é feita com a biblioteca \emph{Pillow}, que suporta nativamente os formatos PGM (8 e 16 bpp) e PPM, bem como outros formatos comuns.
+
+Cada imagem é convertida numa matriz numpy de inteiros com dimensões $(H, W, C)$, com $C = 1$ para imagens em tons de cinzento e $C = 3$ para imagens RGB. Desta forma, o mesmo código trata imagens de um ou três canais sem distinção. Imagens com paleta (modo \emph{P}) são convertidas previamente para RGB, para que se comparem os valores de cor reais e não os índices da paleta. O valor máximo de um píxel, $MAX$, é determinado a partir da profundidade da imagem original: $255$ para 8 bits por píxel/canal e $65535$ para 16 bits.
+
+Antes do cálculo, verifica-se se as duas imagens têm as mesmas dimensões e o mesmo número de canais; caso contrário, o programa termina com uma mensagem de erro. O cálculo das métricas está separado da leitura dos ficheiros, em funções independentes.
+
+\subsection{Métricas}
+
+Sendo $x$ a imagem original e $y$ a imagem a comparar, ambas com $H$ linhas, $W$ colunas e $C$ canais, o erro absoluto máximo é
+\[
+E_{\max} = \max_{i,j,c} \left| x[i,j,c] - y[i,j,c] \right|.
+\]
+
+O PSNR é calculado a partir do erro quadrático médio (MSE), considerando todos os píxeis e canais em conjunto:
+\[
+\text{MSE} = \frac{1}{HWC} \sum_{i,j,c} \left( x[i,j,c] - y[i,j,c] \right)^2, \qquad
+\text{PSNR} = 10 \log_{10} \frac{MAX^2}{\text{MSE}} \ \text{(dB)}.
+\]
+
+O quadrado das diferenças é calculado em vírgula flutuante de 64 bits, evitando overflow em imagens de 16 bits. Quando as imagens são idênticas, $\text{MSE} = 0$ e o PSNR é infinito; nesse caso o programa indica que as imagens são idênticas.
+
+O erro máximo mede o pior caso local, enquanto o PSNR resume a distorção média da imagem. Para a quantização uniforme do Exercício 2 com reconstrução no ponto médio, espera-se $E_{\max} \le \Delta/2 = 2^{N_b - B - 1}$, o que permite validar diretamente o \emph{img\_quant}.
+
+\subsection{Utilização}
+
+\begin{verbatim}
+pip install numpy pillow
+python3 img_cmp.py original modified
+\end{verbatim}
+
+Os parâmetros são apresentados na Tabela~\ref{tab:params_cmp}.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{ll}
+\toprule
+Argumento & Descrição \\
+\midrule
+\texttt{original} & Caminho para a imagem original \\
+\texttt{modified} & Caminho para a imagem a comparar (mesmas dimensões e canais) \\
+\bottomrule
+\end{tabular}
+\caption{Parâmetros de linha de comandos do programa \texttt{img\_cmp}}
+\label{tab:params_cmp}
+\end{table}
+
+O programa imprime o erro absoluto máximo (\texttt{Max error}) e o PSNR em dB.
 
 
 \chapter{Parte II}
