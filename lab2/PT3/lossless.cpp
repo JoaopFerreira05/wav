@@ -1,0 +1,501 @@
+#include "lossless.hpp"
+
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+
+#include "rangecoder.hpp"
+
+namespace img {
+namespace {
+
+const uint8_t MAGIC[4] = {'I', 'C', 'L', '1'};
+const int NQ = 48;          
+const int MAXNB = 18;       
+const int NTEX = 256;
+const int NBQ = 12;
+
+inline int bitlen(uint32_t v) { return v ? 32 - __builtin_clz(v) : 0; }
+
+
+inline int quantEnergy(uint32_t d) {
+    if (d < 2) return (int)d;
+    int l = 31 - __builtin_clz(d);
+    int q = 2 * l + ((d >> (l - 1)) & 1);
+    return q < NQ ? q : NQ - 1;
+}
+
+struct Tables {
+    uint32_t div[65];       
+    uint32_t rec[130];      
+    Tables() {
+        div[0] = 0;
+        for (int i = 1; i <= 64; i++) div[i] = (1u << 24) / i;
+        rec[0] = 0;
+        for (int i = 1; i < 130; i++) rec[i] = (1u << 16) / i;
+    }
+};
+const Tables T;
+
+inline uint32_t err2weight(uint32_t x, uint32_t maxw) {
+    int shift = bitlen(x + 1) - 1 - 5;
+    if (shift < 0) shift = 0;
+    return 4 + ((maxw * T.div[(x >> shift) + 1]) >> shift);
+}
+
+const int NCT = 5;
+inline void ctFwd(int t, int R, int G, int B, int& p0, int& p1, int& p2) {
+    switch (t) {
+        default: p0 = R; p1 = G; p2 = B; break;
+        case 1: p0 = G; p1 = R - G; p2 = B - G; break;
+        case 2: { int co = R - B; int tt = B + (co >> 1); int cg = G - tt; p0 = tt + (cg >> 1); p1 = co; p2 = cg; break; }
+        case 3: p0 = (R + 2 * G + B) >> 2; p1 = R - G; p2 = B - G; break;
+        case 4: p0 = G; p1 = R - G; p2 = B - ((R + G) >> 1); break;
+    }
+}
+
+void ctBounds(int t, const int n[3], int lo[3], int hi[3]) {
+    int r = n[0] - 1, g = n[1] - 1, b = n[2] - 1;
+    switch (t) {
+        default: lo[0] = lo[1] = lo[2] = 0; hi[0] = r; hi[1] = g; hi[2] = b; break;
+        case 1: lo[0] = 0; hi[0] = g; lo[1] = -g; hi[1] = r; lo[2] = -g; hi[2] = b; break;
+        case 2: lo[0] = 0; hi[0] = std::max(r, std::max(g, b)); lo[1] = -b; hi[1] = r;
+                lo[2] = -std::max(r, b); hi[2] = g; break;
+        case 3: lo[0] = 0; hi[0] = (r + 2 * g + b) >> 2; lo[1] = -g; hi[1] = r; lo[2] = -g; hi[2] = b; break;
+        case 4: lo[0] = 0; hi[0] = g; lo[1] = -g; hi[1] = r; lo[2] = -((r + g) >> 1); hi[2] = b; break;
+    }
+}
+
+struct Plane {
+    int w = 0, lo = 0, hi = 0;
+    std::vector<int32_t> vbuf, ebuf, tbuf;
+    std::vector<uint32_t> sbuf;
+    int32_t *r0, *r1, *r2;      
+    int32_t *e0, *e1;           
+    int32_t *t0, *t1;           
+    uint32_t *s0, *s1;          
+    BitModel U[NQ][MAXNB + 1];
+    BitModel M1[NQ][MAXNB + 1];
+    BitModel M2[MAXNB + 1][2];
+    BitModel S[9];
+    int32_t bsum[NTEX * NBQ];
+    uint8_t bcnt[NTEX * NBQ];
+
+    void init(int width, int lo_, int hi_) {
+        w = width; lo = lo_; hi = hi_;
+        int stride = w + 4;
+        vbuf.assign(3 * stride, 0); ebuf.assign(2 * stride, 0); tbuf.assign(2 * stride, 0);
+        sbuf.assign(2 * stride * 4, 0);
+        r0 = &vbuf[2]; r1 = r0 + stride; r2 = r1 + stride;
+        e0 = &ebuf[2]; e1 = e0 + stride;
+        t0 = &tbuf[2]; t1 = t0 + stride;
+        s0 = &sbuf[8]; s1 = s0 + stride * 4;
+        std::memset(bsum, 0, sizeof bsum);
+        std::memset(bcnt, 0, sizeof bcnt);
+    }
+    void nextRow() {
+        int32_t* t = r2; r2 = r1; r1 = r0; r0 = t;
+        std::swap(e0, e1); std::swap(t0, t1); std::swap(s0, s1);
+    }
+};
+
+struct Coder {
+    RangeEncoder* re = nullptr;
+    const LosslessParams& prm;
+    explicit Coder(const LosslessParams& p) : prm(p) {}
+
+    inline int bit(BitModel& m, int b) {
+        re->encode(m, b);
+        return b;
+    }
+    inline uint32_t direct(uint32_t v, int n) {
+        if (n <= 0) return 0;
+        re->encodeDirect(v, n);
+        return v;
+    }
+
+    inline int codeResidual(Plane& P, int c, int sctx, int e) {
+        uint32_t a = (uint32_t)std::abs(e);
+        int nb = bitlen(a);
+        int i = 0;
+        BitModel* u = P.U[c];
+        while (i < MAXNB && bit(u[i], nb > i)) i++;
+        nb = i;
+        if (nb == 0) return 0;
+        int neg = bit(P.S[sctx], e < 0);
+        uint32_t v = 1;
+        if (nb >= 2) {
+            int b1 = bit(P.M1[c][nb], (a >> (nb - 2)) & 1);
+            v = 2 | b1;
+            if (nb >= 3) {
+                int b2 = bit(P.M2[nb][b1], (a >> (nb - 3)) & 1);
+                v = (v << 1) | b2;
+                if (nb > 3) v = (v << (nb - 3)) | direct(a & ((1u << (nb - 3)) - 1), nb - 3);
+            }
+        }
+        return neg ? -(int)v : (int)v;
+    }
+    
+    void codeRow(Plane& P, bool firstRow, const int32_t* xe) {
+        const int w = P.w;
+        int32_t *r0 = P.r0, *r1 = P.r1, *r2 = P.r2, *e0 = P.e0, *e1 = P.e1, *t0 = P.t0, *t1 = P.t1;
+        uint32_t *s0 = P.s0, *s1 = P.s1;
+        if (!firstRow) {
+            r0[-1] = r0[-2] = r1[0];
+            r1[-1] = r1[-2] = r1[0];
+            r1[w] = r1[w + 1] = r1[w - 1];
+            r2[-1] = r2[0]; r2[w] = r2[w + 1] = r2[w - 1];
+        } else {
+            r0[-1] = r0[-2] = 0;
+            r1[-1] = r1[-2] = r1[0] = r1[1] = 0;
+            r2[-1] = r2[0] = r2[1] = 0;
+        }
+        e0[-1] = e0[-2] = 0; e1[-1] = e1[-2] = 0; e1[w] = e1[w + 1] = 0;
+        t0[-1] = 0; t1[-1] = 0; t1[w] = 0;
+        for (int k = 0; k < 4; k++) { s0[-4 + k] = s0[-8 + k] = 0; s1[-4 + k] = 0; s1[4 * w + k] = 0; }
+
+        const int pm = prm.predictor;
+        const int nd = prm.nearDelta;
+        for (int x = 0; x < w; x++) {
+            const int W = r0[x - 1], WW = r0[x - 2], N = r1[x], NW = r1[x - 1], NE = r1[x + 1],
+                      NN = r2[x], NNE = r2[x + 1];
+            int pred8;
+            int p[4] = {0, 0, 0, 0};
+            if (pm == 2) {
+                const int tW = t0[x - 1], tN = t1[x], tNW = t1[x - 1], tNE = t1[x + 1];
+                p[0] = (W + NE - N) * 8;
+                p[1] = N * 8 - (((tW + tN + tNE) * prm.c1) >> 5);
+                p[2] = W * 8 - (((tW + tN + tNW) * prm.c2) >> 5);
+                p[3] = N * 8 - ((tNW * prm.c3a + tN * prm.c3b + tNE * prm.c3c + (NN - N) * 8 * prm.c3d +
+                                 (NW - W) * 8 * prm.c3e) >> 5);
+                uint32_t wt[4], sum = 0;
+                const uint32_t *sn = s1 + 4 * x, *sw = s0 + 4 * x - 4;
+                for (int k = 0; k < 4; k++) {
+                    uint32_t s = sn[k] + sw[k] + sn[k - 4] + sn[k + 4] + sw[k - 4] + sn[k];
+                    wt[k] = err2weight(s, (uint32_t)prm.wb[k]);
+                    sum += wt[k];
+                }
+                int sh = bitlen(sum) - 5;
+                if (sh < 0) sh = 0;
+                int64_t acc = 0;
+                sum = 0;
+                for (int k = 0; k < 4; k++) { wt[k] >>= sh; sum += wt[k]; acc += (int64_t)wt[k] * p[k]; }
+                acc += (sum >> 1) - 1;
+                pred8 = (int)((acc * (int64_t)T.div[sum]) >> 24);
+                if (prm.clampMode == 1) {
+                    if (((tN ^ tW) | (tN ^ tNW)) <= 0) {
+                        int mx = std::max(W, std::max(N, NE)) * 8, mn = std::min(W, std::min(N, NE)) * 8;
+                        pred8 = std::max(mn, std::min(mx, pred8));
+                    }
+                } else if (prm.clampMode == 2) {
+                    int mx = std::max(W, std::max(N, NE)) * 8, mn = std::min(W, std::min(N, NE)) * 8;
+                    pred8 = std::max(mn, std::min(mx, pred8));
+                }
+            } else if (pm == 0) {
+                int mx = std::max(W, N), mn = std::min(W, N);
+                pred8 = (NW >= mx ? mn : NW <= mn ? mx : W + N - NW) * 8;
+            } else {
+                int dh0 = std::abs(W - WW) + std::abs(N - NW) + std::abs(N - NE);
+                int dv0 = std::abs(W - NW) + std::abs(N - NN) + std::abs(NE - NNE);
+                int d = dv0 - dh0, pr;
+                if (d > 80) pr = W * 8;
+                else if (d < -80) pr = N * 8;
+                else {
+                    pr = (W + N) * 4 + (NE - NW) * 2;
+                    if (d > 32) pr = (pr + W * 8) / 2;
+                    else if (d > 8) pr = (3 * pr + W * 8) / 4;
+                    else if (d < -32) pr = (pr + N * 8) / 2;
+                    else if (d < -8) pr = (3 * pr + N * 8) / 4;
+                }
+                pred8 = pr;
+            }
+            int pred = (pred8 + 3) >> 3;
+
+            
+            const int aW = std::abs(e0[x - 1]), aN = std::abs(e1[x]), aNW = std::abs(e1[x - 1]),
+                      aNE = std::abs(e1[x + 1]);
+            const int dh = std::abs(W - WW) + std::abs(N - NW) + std::abs(N - NE);
+            const int dv = std::abs(W - NW) + std::abs(N - NN) + std::abs(NE - NNE);
+            uint32_t en = prm.eD * (dh + dv) + prm.eW * aW + prm.eN * aN + ((aNW + aNE) >> 1);
+            if (xe) en += prm.eX * xe[x] * 2;
+            const int c = quantEnergy(en);
+
+            int bctx = 0;
+            if (prm.bias) {
+                int tex = (N > pred) | (W > pred) << 1 | (NW > pred) << 2 | (NE > pred) << 3 | (NN > pred) << 4 |
+                          (WW > pred) << 5 | (2 * N - NN > pred) << 6 | (2 * W - WW > pred) << 7;
+                int qb = c >> 2;
+                if (qb >= NBQ) qb = NBQ - 1;
+                bctx = tex + (qb << 8);
+                int n = P.bcnt[bctx];
+                pred += (int)(((int64_t)P.bsum[bctx] * T.rec[n]) >> 16);   
+            }
+            if (pred < P.lo) pred = P.lo;
+            if (pred > P.hi) pred = P.hi;
+
+            int sctx = 0;
+            if (prm.signCtx) {
+                int sw = e0[x - 1] > 0 ? 1 : e0[x - 1] < 0 ? 2 : 0;
+                int sn = e1[x] > 0 ? 1 : e1[x] < 0 ? 2 : 0;
+                sctx = sw * 3 + sn;
+            }
+            int e = r0[x] - pred;
+            if (nd) e = e >= 0 ? (e + nd) / (2 * nd + 1) : -((nd - e) / (2 * nd + 1));
+            e = codeResidual(P, c, sctx, e);
+            int val;
+            if (nd) {
+                val = pred + e * (2 * nd + 1);
+                if (val < P.lo) val = P.lo;
+                if (val > P.hi) val = P.hi;
+                e = val - pred;
+                r0[x] = val;
+            } else {
+                val = pred + e;
+            }
+            e0[x] = e;
+            if (prm.bias) {
+                P.bsum[bctx] += e;
+                if (++P.bcnt[bctx] == 128) { P.bcnt[bctx] = 64; P.bsum[bctx] /= 2; }
+            }
+            if (pm == 2) {
+                int v8 = val * 8;
+                t0[x] = pred8 - v8;
+                uint32_t* s = s0 + 4 * x;
+                for (int k = 0; k < 4; k++) s[k] = (uint32_t)std::abs(p[k] - v8);
+            }
+            if (firstRow) {     
+                r1[x + 1] = r1[x + 2] = val;
+                r2[x + 1] = r2[x + 2] = val;
+            }
+        }
+    }
+};
+
+struct Layout {
+    int ctrans = 0;
+    bool packed[3] = {false, false, false};
+    int n[3] = {0, 0, 0};                    
+    std::vector<uint16_t> fwd[3];            
+};
+
+void fetchRow(const Image& im, const Layout& L, int y, int32_t* dst[3]) {
+    const int w = im.w;
+    size_t base = (size_t)y * w * im.nch;
+    if (im.nch == 1) {
+        int32_t* d = dst[0];
+        if (L.packed[0]) { const uint16_t* f = L.fwd[0].data(); for (int x = 0; x < w; x++) d[x] = f[im.get(base + x)]; }
+        else if (im.bytesPerSample == 1) { const uint8_t* s = &im.pix[base]; for (int x = 0; x < w; x++) d[x] = s[x]; }
+        else for (int x = 0; x < w; x++) d[x] = im.get(base + x);
+        return;
+    }
+    for (int x = 0; x < w; x++) {
+        int v[3];
+        for (int k = 0; k < 3; k++) { v[k] = im.get(base + 3 * x + k); if (L.packed[k]) v[k] = L.fwd[k][v[k]]; }
+        ctFwd(L.ctrans, v[0], v[1], v[2], dst[0][x], dst[1][x], dst[2][x]);
+    }
+}
+
+double estimateCost(const Image& im, const Layout& L) {
+    const int w = im.w, np = im.nch;
+    std::vector<int32_t> buf((size_t)2 * np * w);
+    int32_t *a[3], *b[3];
+    for (int k = 0; k < np; k++) { a[k] = &buf[(size_t)k * w]; b[k] = &buf[(size_t)(np + k) * w]; }
+    int pairs = std::min(im.h / 2, 48);
+    if (pairs < 1) return 0;
+    std::vector<uint32_t> hist((size_t)np * 20, 0);
+    for (int i = 0; i < pairs; i++) {
+        int y = (int)((int64_t)i * (im.h - 1) / pairs);
+        fetchRow(im, L, y, a);
+        fetchRow(im, L, y + 1, b);
+        for (int k = 0; k < np; k++) {
+            const int32_t *p = a[k], *c = b[k];
+            uint32_t* h = &hist[(size_t)k * 20];
+            for (int x = 1; x < w; x++) {
+                int W = c[x - 1], N = p[x], NW = p[x - 1];
+                int mx = std::max(W, N), mn = std::min(W, N);
+                int pr = NW >= mx ? mn : NW <= mn ? mx : W + N - NW;
+                h[bitlen((uint32_t)std::abs(c[x] - pr))]++;
+            }
+        }
+    }
+    
+    double bits = 0;
+    for (int k = 0; k < np; k++) {
+        const uint32_t* h = &hist[(size_t)k * 20];
+        double tot = 0;
+        for (int i = 0; i < 20; i++) tot += h[i];
+        if (tot == 0) continue;
+        for (int i = 0; i < 20; i++)
+            if (h[i]) bits += h[i] * (__builtin_log2(tot / h[i]) + (i > 0 ? i : 0));
+    }
+    return bits;
+}
+
+struct ByteWriter {
+    std::vector<uint8_t>& o;
+    void u8(uint32_t v) { o.push_back((uint8_t)v); }
+    void u16(uint32_t v) { u8(v >> 8); u8(v); }
+    void u32(uint32_t v) { u16(v >> 16); u16(v); }
+    void bytes(const uint8_t* p, size_t n) { o.insert(o.end(), p, p + n); }
+};
+
+const int PALMAX = 1024;
+
+inline uint64_t pixelKey(const Image& im, size_t i) {      
+    if (im.nch == 1) return (uint64_t)im.get(i);
+    return (uint64_t)im.get(3 * i) << 32 | (uint64_t)im.get(3 * i + 1) << 16 | (uint64_t)im.get(3 * i + 2);
+}
+
+struct ColorSet {                      
+    static const int SZ = 4096;
+    uint64_t key[SZ];
+    int16_t id[SZ];
+    int count = 0;
+    ColorSet() { for (int i = 0; i < SZ; i++) id[i] = -1; }
+    static inline uint32_t slot(uint64_t k) { return (uint32_t)((k * 0x9E3779B97F4A7C15ull) >> 52); }
+    
+    inline int insert(uint64_t k) {
+        uint32_t s = slot(k);
+        while (id[s] >= 0) { if (key[s] == k) return id[s]; s = (s + 1) & (SZ - 1); }
+        if (count >= PALMAX) return -1;
+        key[s] = k; id[s] = (int16_t)count;
+        return count++;
+    }
+};
+
+}  
+
+bool losslessIsIndexable(const Image& im) {
+    ColorSet* cs = new ColorSet();
+    size_t n = (size_t)im.w * im.h;
+    bool ok = true;
+    uint64_t last = ~0ull;
+    for (size_t i = 0; i < n && ok; i++) {
+        uint64_t k = pixelKey(im, i);
+        if (k == last) continue;
+        last = k;
+        ok = cs->insert(k) >= 0;
+    }
+    int cnt = cs->count;
+    delete cs;
+    return ok && cnt <= (im.nch == 3 ? PALMAX : 32);
+}
+
+std::vector<uint8_t> losslessEncode(const Image& im, const LosslessParams& prm) {
+    std::vector<uint8_t> out;
+    out.reserve(im.pix.size() / 2 + 1024);
+    ByteWriter bw{out};
+    bw.bytes(MAGIC, 4);
+    bw.u8((int)im.fmt); bw.u8(im.nch); bw.u8(im.bytesPerSample); bw.u8(im.bigEndian);
+    bw.u32(im.w); bw.u32(im.h); bw.u16(im.maxval);
+    bw.u16((uint32_t)im.header.size()); bw.bytes((const uint8_t*)im.header.data(), im.header.size());
+    bw.u32((uint32_t)im.trailer.size()); bw.bytes(im.trailer.data(), im.trailer.size());
+
+    const int np = im.nch, w = im.w, h = im.h;
+    const int nd = prm.nearDelta;
+    bw.u8(1);
+    
+    Layout L;
+    std::vector<uint32_t> hist[3];
+    const int depthVals = 1 << im.depthBits();
+    for (int k = 0; k < np; k++) hist[k].assign(depthVals, 0);
+    {
+        size_t n = im.samples();
+        if (np == 1) {
+            if (im.bytesPerSample == 1) for (size_t i = 0; i < n; i++) hist[0][im.pix[i]]++;
+            else for (size_t i = 0; i < n; i++) hist[0][im.get(i)]++;
+        } else
+            for (size_t i = 0; i < n; i += 3) { hist[0][im.get(i)]++; hist[1][im.get(i + 1)]++; hist[2][im.get(i + 2)]++; }
+    }
+    int maxUsed[3] = {0, 0, 0}, used[3] = {0, 0, 0};
+    for (int k = 0; k < np; k++)
+        for (int v = 0; v < depthVals; v++)
+            if (hist[k][v]) { maxUsed[k] = v; used[k]++; }
+    auto setPack = [&](bool on) {
+        for (int k = 0; k < np; k++) {
+            bool p = on && used[k] <= maxUsed[k];
+            L.packed[k] = p;
+            L.n[k] = p ? used[k] : maxUsed[k] + 1;
+            if (p && L.fwd[k].empty()) {      
+                L.fwd[k].assign(depthVals, 0);
+                int idx = 0;
+                for (int v = 0; v < depthVals; v++) { L.fwd[k][v] = (uint16_t)idx; if (hist[k][v]) idx++; }
+            }
+        }
+    };
+    bool canPack = false;
+    for (int k = 0; k < np; k++) canPack |= used[k] <= maxUsed[k];
+    if (nd) canPack = false;      
+    
+    int bestPack = 0, bestCt = 0;
+    {
+        double best = -1;
+        for (int pk = 0; pk <= (canPack ? 1 : 0); pk++) {
+            if (prm.pack >= 0 && pk != (prm.pack && canPack)) continue;
+            setPack(pk);
+            for (int ct = 0; ct < (np == 3 ? NCT : 1); ct++) {
+                if (np == 3 && prm.ctrans >= 0 && ct != prm.ctrans) continue;
+                if (nd && ct > 1) continue;     
+                L.ctrans = ct;
+                double c = estimateCost(im, L);
+                if (pk) for (int k = 0; k < np; k++) if (L.packed[k]) c += 0.05 * maxUsed[k] + 64;  
+                if (best < 0 || c < best) { best = c; bestPack = pk; bestCt = ct; }
+            }
+        }
+    }
+    setPack(bestPack);
+    L.ctrans = bestCt;
+    for (int k = 0; k < 3; k++) { std::vector<uint32_t>().swap(hist[k]); }
+
+    bw.u8(L.ctrans);
+    bw.u8(prm.predictor | (prm.bias ? 4 : 0) | (prm.xplane ? 8 : 0));
+    bw.u16(nd);
+    for (int k = 0; k < np; k++) { bw.u8(L.packed[k]); bw.u16(maxUsed[k]); }
+
+    RangeEncoder re(out);
+    for (int k = 0; k < np; k++)
+        if (L.packed[k]) {       
+            BitModel m[2];
+            int prev = 1;
+            for (int v = 0; v < maxUsed[k]; v++) {
+                int isUsed = L.fwd[k][v + 1] != L.fwd[k][v];
+                re.encode(m[prev], isUsed);
+                prev = isUsed;
+            }
+        }
+
+    int n3[3] = {L.n[0], L.n[1], L.n[2]}, lo[3] = {0, 0, 0}, hi[3] = {L.n[0] - 1, 0, 0};
+    if (np == 3) ctBounds(L.ctrans, n3, lo, hi);
+    std::vector<Plane> planes(np);
+    for (int k = 0; k < np; k++) planes[k].init(w, lo[k], hi[k]);
+    std::vector<int32_t> xe(np == 3 ? w : 0);
+    Coder cod(prm);
+    cod.re = &re;
+    std::vector<int32_t> gOrig;
+    for (int y = 0; y < h; y++) {
+        int32_t* rows[3] = {planes[0].r0, np == 3 ? planes[1].r0 : nullptr, np == 3 ? planes[2].r0 : nullptr};
+        fetchRow(im, L, y, rows);
+        if (nd && L.ctrans == 1) gOrig.assign(planes[0].r0, planes[0].r0 + w);
+        for (int k = 0; k < np; k++) {
+            if (k == 1 && nd && L.ctrans == 1) {
+                
+                const int32_t* g = planes[0].r0;
+                int32_t *a = planes[1].r0, *b = planes[2].r0;
+                for (int i = 0; i < w; i++) { int d = gOrig[i] - g[i]; a[i] += d; b[i] += d; }
+            }
+            const int32_t* x = nullptr;
+            if (k > 0 && prm.xplane) {
+                const int32_t* a = planes[0].e0;
+                if (k == 1) for (int i = 0; i < w; i++) xe[i] = std::abs(a[i]);
+                else { const int32_t* b = planes[1].e0; for (int i = 0; i < w; i++) xe[i] = (std::abs(a[i]) + std::abs(b[i]) + 1) >> 1; }
+                x = xe.data();
+            }
+            cod.codeRow(planes[k], y == 0, x);
+        }
+        for (int k = 0; k < np; k++) planes[k].nextRow();
+    }
+    re.finish();
+    return out;
+}
+
+}  
