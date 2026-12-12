@@ -1,3 +1,5 @@
+import os
+import re
 import sys
 import math
 
@@ -5,10 +7,43 @@ import numpy as np
 from PIL import Image
 
 
+# Load de uma imagem .raw (sem cabecalho): o formato vem no nome do ficheiro
+# PARAMS: path da imagem
+# Return: array (altura, largura, componentes) em int64 e valor maximo possivel de um pixel
+def load_raw(path):
+
+    name = os.path.basename(path)
+    m = re.search(r'([us])(8|16)(be|le)?-(\d+)x(\d+)x(\d+)\.raw$', name, re.IGNORECASE)
+    if m is None:
+        raise ValueError(f"nome do .raw sem formato reconhecido (esperado ...-u16be-CxLxA.raw): {name}")
+
+    sign, bits, endian, comps, width, height = m.groups()
+    bits, comps, width, height = int(bits), int(comps), int(width), int(height)
+
+    if bits == 8:
+        dtype = np.dtype('u1' if sign.lower() == 'u' else 'i1')
+    else:
+        order = '<' if (endian or 'be').lower() == 'le' else '>'
+        dtype = np.dtype(order + ('u2' if sign.lower() == 'u' else 'i2'))
+
+    data = np.fromfile(path, dtype=dtype)
+    expected = comps * width * height
+    if data.size != expected:
+        raise ValueError(f"{name}: tem {data.size} amostras, esperava {expected} ({comps}x{width}x{height})")
+
+    arr = data.astype(np.int64).reshape(height, width, comps)
+    max_val = (1 << bits) - 1 if sign.lower() == 'u' else (1 << (bits - 1)) - 1
+
+    return arr, max_val
+
+
 # Load da imagem e converter num array numpy
 # PARAMS: path da imagem
-# Return: array da imagem em int64 e valor maximo possivel de um pixel
+# Return: array da imagem em int64 (com sinal, para a diferenca poder ser negativa) e valor maximo possivel de um pixel
 def load_image(path):
+
+    if path.lower().endswith('.raw'):
+        return load_raw(path)
 
     img = Image.open(path)
 
@@ -18,7 +53,9 @@ def load_image(path):
     # valor maximo de um pixel conforme a profundidade
     max_val = 65535 if img.mode in ("I;16", "I;16B", "I;16L", "I") else 255
 
-    arr = np.asarray(img, dtype=np.uint64)
+    # int64 e nao uint64: com inteiros sem sinal, original - modified "dava a volta"
+    # quando o resultado era negativo (ex.: 3 - 5 = 18446744073709551614)
+    arr = np.asarray(img, dtype=np.int64)
 
     if arr.ndim == 2:
         arr = arr[:, :, np.newaxis]
@@ -36,7 +73,7 @@ def max_abs_error(original, modified):
 
     return int(dif.max())
 
-# Calcula o erro quantico médio entre duas imagens
+# Calcula o erro quadratico medio entre duas imagens
 # PARAMS: imagem original e imagem a comparar ( com as mesmas dimensoes da imagem 1)
 # Return: média de (original - modified) ** 2
 def mse(original, modified):
