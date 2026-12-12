@@ -5,6 +5,7 @@ import math
 
 import numpy as np
 from PIL import Image
+# Nome do .raw tem de estar com as medidas certas colls, rows, be ou le e bpp
 
 
 # Load de uma imagem .raw (sem cabecalho): o formato vem no nome do ficheiro
