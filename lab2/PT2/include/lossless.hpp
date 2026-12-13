@@ -27,6 +27,10 @@ std::vector<uint8_t> losslessEncode(const Image& im, const LosslessParams& prm);
 
 std::vector<uint8_t> losslessStore(const std::vector<uint8_t>& file);
 
+// Inverso das duas funções de cima: devolve a imagem original, com cabeçalho e bytes finais.
+// Lança std::runtime_error se os dados não forem um ficheiro ICL1 válido.
+Image losslessDecode(const std::vector<uint8_t>& data);
+
 bool losslessIsIndexable(const Image& im);
 
 }  

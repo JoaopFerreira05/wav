@@ -5,22 +5,31 @@ LDLIBS   =
 OBJ_DIR  = build
 BIN_DIR  = bin
 
-TARGET   = $(BIN_DIR)/img_lossless_enc
-SOURCES  = img_lossless_enc.cpp lossless.cpp image.cpp indexcoder.cpp
-OBJECTS  = $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(SOURCES))
+# O codificador e o descodificador partilham tudo menos o main
+TARGETS  = $(BIN_DIR)/img_lossless_enc $(BIN_DIR)/img_lossless_dec
+COMMON   = lossless.cpp image.cpp indexcoder.cpp
+COMMON_O = $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(COMMON))
 
-.PHONY: all clean
+.PHONY: all clean test
+.SECONDARY:
 
-all: $(TARGET)
+all: $(TARGETS)
 
-$(TARGET): $(OBJECTS) | $(BIN_DIR)
-	$(CXX) $(CXXFLAGS) -o $@ $(OBJECTS) $(LDLIBS)
+$(BIN_DIR)/%: $(OBJ_DIR)/%.o $(COMMON_O) | $(BIN_DIR)
+	$(CXX) $(CXXFLAGS) -o $@ $^ $(LDLIBS)
 
+# -MMD -MP: recompila também quando muda um .hpp
 $(OBJ_DIR)/%.o: %.cpp | $(OBJ_DIR)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
+	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 
 $(OBJ_DIR) $(BIN_DIR):
 	mkdir -p $@
 
+# comprime, descomprime e compara com o original, byte a byte
+test: all
+	./test_lossless.sh
+
 clean:
 	rm -rf $(OBJ_DIR) $(BIN_DIR)
+
+-include $(wildcard $(OBJ_DIR)/*.d)

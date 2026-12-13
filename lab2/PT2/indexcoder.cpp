@@ -13,8 +13,11 @@ const int NSEL = 3;
 
 inline uint32_t hmix(uint32_t h, uint32_t v) { return (h ^ (v + 0x9E3779B9u + (h << 6) + (h >> 2))) * 0x2C1B3C6Du; }
 
+// ENC = true: codifica; ENC = false: descodifica
+template <bool ENC>
 struct IndexCoder {
-    RangeEncoder* re = nullptr;
+    RangeEncoder* re = nullptr;     // só usado se ENC
+    RangeDecoder* rd = nullptr;     // só usado se !ENC
     int nbits, nnib;
     uint32_t mask;
     std::vector<uint16_t> tab;
@@ -32,7 +35,7 @@ struct IndexCoder {
         wts.assign((size_t)nbits * NSEL * NC, (int32_t)(0.3 * 65536));
     }
 
-    
+    // Codifica 'sym' ou, ao descodificar, ignora-o e devolve o símbolo lido.
     inline int code(const uint32_t* ch, int sel, int sym) {
         uint16_t* slot[NC];
         int st[NC];
@@ -55,8 +58,10 @@ struct IndexCoder {
                 dot += (int64_t)w[i] * st[i];
             }
             int p1 = cm::squash((int)(dot >> 16));
-            int bit = (sym >> b) & 1;
-            re->encodeP(4096 - p1, bit);
+            int bit;
+            if constexpr (ENC) { bit = (sym >> b) & 1; re->encodeP(4096 - p1, bit); }
+            else               { bit = rd->decodeP(4096 - p1); }
+            // daqui para baixo: aprender com o bit (igual nos dois lados)
             int err = ((bit << 12) - p1) * 6;
             for (int i = 0; i < NC; i++) {
                 w[i] += (st[i] * err + 0x2000) >> 14;
@@ -115,7 +120,9 @@ struct IndexCoder {
                     ch[7] = hmix(11, g);
                 }
                 int sel = (W == N) + (W == N && N == NW);
-                code(ch, sel, row[x]);
+                // Até aqui só se usaram píxeis já conhecidos (esquerda e linhas de cima).
+                int s = code(ch, sel, ENC ? row[x] : 0);
+                if constexpr (!ENC) row[x] = (uint16_t)(s < im.K ? s : im.K - 1);   // s >= K só com dados corrompidos
                 r0[x] = row[x];
             }
             uint16_t* t = r2; r2 = r1; r1 = r0; r0 = t;
@@ -126,9 +133,16 @@ struct IndexCoder {
 }
 
 void indexEncode(RangeEncoder& re, const IndexImage& im) {
-    IndexCoder c;
+    IndexCoder<true> c;
     c.re = &re;
-    c.run(const_cast<IndexImage&>(im));
+    c.run(const_cast<IndexImage&>(im));     // ao codificar, run() não altera a imagem
+}
+
+void indexDecode(RangeDecoder& rd, IndexImage& im) {
+    im.idx.assign((size_t)im.w * im.h, 0);
+    IndexCoder<false> c;
+    c.rd = &rd;
+    c.run(im);
 }
 
 }
