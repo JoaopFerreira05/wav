@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <stdexcept>
 
 #include "rangecoder.hpp"
 
@@ -10,13 +11,12 @@ namespace img {
 namespace {
 
 const uint8_t MAGIC[4] = {'I', 'C', 'L', '1'};
-const int NQ = 48;          
-const int MAXNB = 18;       
-const int NTEX = 256;
-const int NBQ = 12;
+const int NQ = 48;       // contextos de "energia"
+const int MAXNB = 18;    // máximo de bits de |erro|
+const int NTEX = 256;    // padrões de textura para a correção da predict
+const int NBQ = 12;      // níveis de energia para a correção da predict
 
 inline int bitlen(uint32_t v) { return v ? 32 - __builtin_clz(v) : 0; }
-
 
 inline int quantEnergy(uint32_t d) {
     if (d < 2) return (int)d;
@@ -26,8 +26,8 @@ inline int quantEnergy(uint32_t d) {
 }
 
 struct Tables {
-    uint32_t div[65];       
-    uint32_t rec[130];      
+    uint32_t div[65];
+    uint32_t rec[130];
     Tables() {
         div[0] = 0;
         for (int i = 1; i <= 64; i++) div[i] = (1u << 24) / i;
@@ -43,6 +43,7 @@ inline uint32_t err2weight(uint32_t x, uint32_t maxw) {
     return 4 + ((maxw * T.div[(x >> shift) + 1]) >> shift);
 }
 
+// Transformadas de cor
 const int NCT = 5;
 inline void ctFwd(int t, int R, int G, int B, int& p0, int& p1, int& p2) {
     switch (t) {
@@ -54,6 +55,18 @@ inline void ctFwd(int t, int R, int G, int B, int& p0, int& p1, int& p2) {
     }
 }
 
+// Inverso de ctFwd
+inline void ctInv(int t, int p0, int p1, int p2, int& R, int& G, int& B) {
+    switch (t) {
+        default: R = p0; G = p1; B = p2; break;
+        case 1: G = p0; R = p1 + G; B = p2 + G; break;
+        case 2: { int tt = p0 - (p2 >> 1); G = p2 + tt; B = tt - (p1 >> 1); R = B + p1; break; }
+        case 3: G = p0 - ((p1 + p2) >> 2); R = p1 + G; B = p2 + G; break;
+        case 4: G = p0; R = p1 + G; B = p2 + ((R + G) >> 1); break;
+    }
+}
+
+// Menor e maior valor possível para cada plano depois da transformada
 void ctBounds(int t, const int n[3], int lo[3], int hi[3]) {
     int r = n[0] - 1, g = n[1] - 1, b = n[2] - 1;
     switch (t) {
@@ -66,14 +79,15 @@ void ctBounds(int t, const int n[3], int lo[3], int hi[3]) {
     }
 }
 
+// Estado de um plano 
 struct Plane {
     int w = 0, lo = 0, hi = 0;
     std::vector<int32_t> vbuf, ebuf, tbuf;
     std::vector<uint32_t> sbuf;
-    int32_t *r0, *r1, *r2;      
-    int32_t *e0, *e1;           
-    int32_t *t0, *t1;           
-    uint32_t *s0, *s1;          
+    int32_t *r0, *r1, *r2;          // píxeis da linha atual, a de cima e da seguinte
+    int32_t *e0, *e1;               // erro gravado no ficheiro
+    int32_t *t0, *t1;               // erro da previsão antes da correção
+    uint32_t *s0, *s1;              // erro de cada um dos 4 predicts
     BitModel U[NQ][MAXNB + 1];
     BitModel M1[NQ][MAXNB + 1];
     BitModel M2[MAXNB + 1][2];
@@ -99,27 +113,32 @@ struct Plane {
     }
 };
 
+// O coração do codec, partilhado pelos dois "lados":
+// -Coder<true>  = codificador
+// -Coder<false> = descodificador
+template <bool ENC>
 struct Coder {
     RangeEncoder* re = nullptr;
+    RangeDecoder* rd = nullptr;
     const LosslessParams& prm;
     explicit Coder(const LosslessParams& p) : prm(p) {}
 
     inline int bit(BitModel& m, int b) {
-        re->encode(m, b);
-        return b;
+        if constexpr (ENC) { re->encode(m, b); return b; }
+        else return rd->decode(m);
     }
     inline uint32_t direct(uint32_t v, int n) {
         if (n <= 0) return 0;
-        re->encodeDirect(v, n);
-        return v;
+        if constexpr (ENC) { re->encodeDirect(v, n); return v; }
+        else return rd->decodeDirect(n);
     }
 
     inline int codeResidual(Plane& P, int c, int sctx, int e) {
-        uint32_t a = (uint32_t)std::abs(e);
-        int nb = bitlen(a);
+        uint32_t a = ENC ? (uint32_t)std::abs(e) : 0;
+        int nb = ENC ? bitlen(a) : 0;
         int i = 0;
         BitModel* u = P.U[c];
-        while (i < MAXNB && bit(u[i], nb > i)) i++;
+        while (i < MAXNB && bit(u[i], nb > i)) i++;     // ao descodificar conta quantos 1 aparecem
         nb = i;
         if (nb == 0) return 0;
         int neg = bit(P.S[sctx], e < 0);
@@ -135,7 +154,7 @@ struct Coder {
         }
         return neg ? -(int)v : (int)v;
     }
-    
+
     void codeRow(Plane& P, bool firstRow, const int32_t* xe) {
         const int w = P.w;
         int32_t *r0 = P.r0, *r1 = P.r1, *r2 = P.r2, *e0 = P.e0, *e1 = P.e1, *t0 = P.t0, *t1 = P.t1;
@@ -157,6 +176,10 @@ struct Coder {
         const int pm = prm.predictor;
         const int nd = prm.nearDelta;
         for (int x = 0; x < w; x++) {
+            // Vizinhos já conhecidos (pontos cardeais), X = píxel atual:
+            //            NN  NNE
+            //        NW  N   NE
+            //    WW  W   X
             const int W = r0[x - 1], WW = r0[x - 2], N = r1[x], NW = r1[x - 1], NE = r1[x + 1],
                       NN = r2[x], NNE = r2[x + 1];
             int pred8;
@@ -211,7 +234,6 @@ struct Coder {
             }
             int pred = (pred8 + 3) >> 3;
 
-            
             const int aW = std::abs(e0[x - 1]), aN = std::abs(e1[x]), aNW = std::abs(e1[x - 1]),
                       aNE = std::abs(e1[x + 1]);
             const int dh = std::abs(W - WW) + std::abs(N - NW) + std::abs(N - NE);
@@ -228,7 +250,7 @@ struct Coder {
                 if (qb >= NBQ) qb = NBQ - 1;
                 bctx = tex + (qb << 8);
                 int n = P.bcnt[bctx];
-                pred += (int)(((int64_t)P.bsum[bctx] * T.rec[n]) >> 16);   
+                pred += (int)(((int64_t)P.bsum[bctx] * T.rec[n]) >> 16);
             }
             if (pred < P.lo) pred = P.lo;
             if (pred > P.hi) pred = P.hi;
@@ -239,8 +261,9 @@ struct Coder {
                 int sn = e1[x] > 0 ? 1 : e1[x] < 0 ? 2 : 0;
                 sctx = sw * 3 + sn;
             }
-            int e = r0[x] - pred;
-            if (nd) e = e >= 0 ? (e + nd) / (2 * nd + 1) : -((nd - e) / (2 * nd + 1));
+
+            int e = ENC ? r0[x] - pred : 0;
+            if (ENC && nd) e = e >= 0 ? (e + nd) / (2 * nd + 1) : -((nd - e) / (2 * nd + 1));
             e = codeResidual(P, c, sctx, e);
             int val;
             if (nd) {
@@ -250,7 +273,8 @@ struct Coder {
                 e = val - pred;
                 r0[x] = val;
             } else {
-                val = pred + e;
+                val = pred + e;                 // píxel recuperado
+                if constexpr (!ENC) r0[x] = val;
             }
             e0[x] = e;
             if (prm.bias) {
@@ -263,7 +287,7 @@ struct Coder {
                 uint32_t* s = s0 + 4 * x;
                 for (int k = 0; k < 4; k++) s[k] = (uint32_t)std::abs(p[k] - v8);
             }
-            if (firstRow) {     
+            if (firstRow) {     // não há linha de cima por issdo finge-se que é igual ao píxel da esquerda
                 r1[x + 1] = r1[x + 2] = val;
                 r2[x + 1] = r2[x + 2] = val;
             }
@@ -272,10 +296,11 @@ struct Coder {
 };
 
 struct Layout {
-    int ctrans = 0;
-    bool packed[3] = {false, false, false};
-    int n[3] = {0, 0, 0};                    
-    std::vector<uint16_t> fwd[3];            
+    int ctrans = 0;                             // transformada de cor (0..4)
+    bool packed[3] = {false, false, false};     // canal compactado?
+    int n[3] = {0, 0, 0};                       // quantos valores diferentes pode ter cada canal
+    std::vector<uint16_t> fwd[3];               // valor original -> índice (codificador)
+    std::vector<uint16_t> inv[3];               // índice -> valor original (descodificador)
 };
 
 void fetchRow(const Image& im, const Layout& L, int y, int32_t* dst[3]) {
@@ -292,6 +317,25 @@ void fetchRow(const Image& im, const Layout& L, int y, int32_t* dst[3]) {
         int v[3];
         for (int k = 0; k < 3; k++) { v[k] = im.get(base + 3 * x + k); if (L.packed[k]) v[k] = L.fwd[k][v[k]]; }
         ctFwd(L.ctrans, v[0], v[1], v[2], dst[0][x], dst[1][x], dst[2][x]);
+    }
+}
+
+// Inverso de fetchRow
+void storeRow(Image& im, const Layout& L, int y, const int32_t* const src[3]) {
+    const int w = im.w;
+    const size_t base = (size_t)y * w * im.nch;
+    auto put = [&](size_t i, int k, int v) {
+        v = std::max(0, std::min(v, L.n[k] - 1));
+        im.set(i, L.packed[k] ? L.inv[k][v] : v);
+    };
+    if (im.nch == 1) {
+        for (int x = 0; x < w; x++) put(base + x, 0, src[0][x]);
+        return;
+    }
+    for (int x = 0; x < w; x++) {
+        int v[3];
+        ctInv(L.ctrans, src[0][x], src[1][x], src[2][x], v[0], v[1], v[2]);
+        for (int k = 0; k < 3; k++) put(base + 3 * x + k, k, v[k]);
     }
 }
 
@@ -318,7 +362,6 @@ double estimateCost(const Image& im, const Layout& L) {
             }
         }
     }
-    
     double bits = 0;
     for (int k = 0; k < np; k++) {
         const uint32_t* h = &hist[(size_t)k * 20];
@@ -339,21 +382,32 @@ struct ByteWriter {
     void bytes(const uint8_t* p, size_t n) { o.insert(o.end(), p, p + n); }
 };
 
+// Inverso do ByteWriter
+struct ByteReader {
+    const uint8_t* p;
+    const uint8_t* end;
+    void need(size_t n) const {
+        if ((size_t)(end - p) < n) throw std::runtime_error("ficheiro comprimido truncado");
+    }
+    uint32_t u8() { need(1); return *p++; }
+    uint32_t u16() { uint32_t hi = u8(); return hi << 8 | u8(); }
+    uint32_t u32() { uint32_t hi = u16(); return hi << 16 | u16(); }
+};
+
 const int PALMAX = 1024;
 
-inline uint64_t pixelKey(const Image& im, size_t i) {      
+inline uint64_t pixelKey(const Image& im, size_t i) {
     if (im.nch == 1) return (uint64_t)im.get(i);
     return (uint64_t)im.get(3 * i) << 32 | (uint64_t)im.get(3 * i + 1) << 16 | (uint64_t)im.get(3 * i + 2);
 }
 
-struct ColorSet {                      
+struct ColorSet {
     static const int SZ = 4096;
     uint64_t key[SZ];
     int16_t id[SZ];
     int count = 0;
     ColorSet() { for (int i = 0; i < SZ; i++) id[i] = -1; }
     static inline uint32_t slot(uint64_t k) { return (uint32_t)((k * 0x9E3779B97F4A7C15ull) >> 52); }
-    
     inline int insert(uint64_t k) {
         uint32_t s = slot(k);
         while (id[s] >= 0) { if (key[s] == k) return id[s]; s = (s + 1) & (SZ - 1); }
@@ -363,7 +417,7 @@ struct ColorSet {
     }
 };
 
-}  
+}
 
 bool losslessIsIndexable(const Image& im) {
     ColorSet* cs = new ColorSet();
@@ -394,7 +448,6 @@ std::vector<uint8_t> losslessEncode(const Image& im, const LosslessParams& prm) 
     const int np = im.nch, w = im.w, h = im.h;
     const int nd = prm.nearDelta;
     bw.u8(1);
-    
     Layout L;
     std::vector<uint32_t> hist[3];
     const int depthVals = 1 << im.depthBits();
@@ -416,7 +469,7 @@ std::vector<uint8_t> losslessEncode(const Image& im, const LosslessParams& prm) 
             bool p = on && used[k] <= maxUsed[k];
             L.packed[k] = p;
             L.n[k] = p ? used[k] : maxUsed[k] + 1;
-            if (p && L.fwd[k].empty()) {      
+            if (p && L.fwd[k].empty()) {
                 L.fwd[k].assign(depthVals, 0);
                 int idx = 0;
                 for (int v = 0; v < depthVals; v++) { L.fwd[k][v] = (uint16_t)idx; if (hist[k][v]) idx++; }
@@ -425,8 +478,7 @@ std::vector<uint8_t> losslessEncode(const Image& im, const LosslessParams& prm) 
     };
     bool canPack = false;
     for (int k = 0; k < np; k++) canPack |= used[k] <= maxUsed[k];
-    if (nd) canPack = false;      
-    
+    if (nd) canPack = false;
     int bestPack = 0, bestCt = 0;
     {
         double best = -1;
@@ -435,10 +487,10 @@ std::vector<uint8_t> losslessEncode(const Image& im, const LosslessParams& prm) 
             setPack(pk);
             for (int ct = 0; ct < (np == 3 ? NCT : 1); ct++) {
                 if (np == 3 && prm.ctrans >= 0 && ct != prm.ctrans) continue;
-                if (nd && ct > 1) continue;     
+                if (nd && ct > 1) continue;
                 L.ctrans = ct;
                 double c = estimateCost(im, L);
-                if (pk) for (int k = 0; k < np; k++) if (L.packed[k]) c += 0.05 * maxUsed[k] + 64;  
+                if (pk) for (int k = 0; k < np; k++) if (L.packed[k]) c += 0.05 * maxUsed[k] + 64;
                 if (best < 0 || c < best) { best = c; bestPack = pk; bestCt = ct; }
             }
         }
@@ -454,7 +506,7 @@ std::vector<uint8_t> losslessEncode(const Image& im, const LosslessParams& prm) 
 
     RangeEncoder re(out);
     for (int k = 0; k < np; k++)
-        if (L.packed[k]) {       
+        if (L.packed[k]) {
             BitModel m[2];
             int prev = 1;
             for (int v = 0; v < maxUsed[k]; v++) {
@@ -469,7 +521,7 @@ std::vector<uint8_t> losslessEncode(const Image& im, const LosslessParams& prm) 
     std::vector<Plane> planes(np);
     for (int k = 0; k < np; k++) planes[k].init(w, lo[k], hi[k]);
     std::vector<int32_t> xe(np == 3 ? w : 0);
-    Coder cod(prm);
+    Coder<true> cod(prm);
     cod.re = &re;
     std::vector<int32_t> gOrig;
     for (int y = 0; y < h; y++) {
@@ -478,7 +530,6 @@ std::vector<uint8_t> losslessEncode(const Image& im, const LosslessParams& prm) 
         if (nd && L.ctrans == 1) gOrig.assign(planes[0].r0, planes[0].r0 + w);
         for (int k = 0; k < np; k++) {
             if (k == 1 && nd && L.ctrans == 1) {
-                
                 const int32_t* g = planes[0].r0;
                 int32_t *a = planes[1].r0, *b = planes[2].r0;
                 for (int i = 0; i < w; i++) { int d = gOrig[i] - g[i]; a[i] += d; b[i] += d; }
@@ -498,4 +549,90 @@ std::vector<uint8_t> losslessEncode(const Image& im, const LosslessParams& prm) 
     return out;
 }
 
-}  
+Image losslessDecode(const std::vector<uint8_t>& data) {
+    ByteReader br{data.data(), data.data() + data.size()};
+    br.need(4);
+    if (std::memcmp(br.p, MAGIC, 4) != 0) throw std::runtime_error("não é um ficheiro comprimido por este codec (ICL1)");
+    br.p += 4;
+
+    Image im;
+    const uint32_t fmt = br.u8();
+    // --- cabeçalho
+    const uint32_t nch = br.u8(), bps = br.u8(), be = br.u8();
+    const uint32_t iw = br.u32(), ih = br.u32();
+    if (fmt > 2 || (nch != 1 && nch != 3) || (bps != 1 && bps != 2) || iw == 0 || ih == 0 ||
+        iw > 100000000u || ih > 100000000u || (uint64_t)iw * ih > (1ull << 33))
+        throw std::runtime_error("cabeçalho do ficheiro comprimido inválido");
+    im.fmt = (Format)fmt;
+    im.nch = (int)nch; im.bytesPerSample = (int)bps; im.bigEndian = be != 0;
+    im.w = (int)iw; im.h = (int)ih;
+    im.maxval = (int)br.u16();
+    const size_t headerLen = br.u16();
+    br.need(headerLen);
+    im.header.assign((const char*)br.p, headerLen);
+    br.p += headerLen;
+    const size_t trailerLen = br.u32();
+    br.need(trailerLen);
+    im.trailer.assign(br.p, br.p + trailerLen);
+    br.p += trailerLen;
+
+    const uint32_t mode = br.u8();
+
+    if (mode != 1) throw std::runtime_error("modo de codificação desconhecido");
+
+    // modo 1: predictivo + codificação de entropia
+    Layout L;
+    L.ctrans = (int)br.u8();
+    const uint32_t flags = br.u8();
+    LosslessParams prm;     // os restantes parâmetros são fixos: valem o mesmo nos dois lados
+    prm.predictor = flags & 3;
+    prm.bias = flags & 4;
+    prm.xplane = flags & 8;
+    prm.nearDelta = (int)br.u16();      // 0 = sem perdas; N = cada amostra pode falhar até N
+    if (L.ctrans >= NCT || prm.predictor > 2 || prm.nearDelta > 255) throw std::runtime_error("cabeçalho do ficheiro comprimido inválido");
+    const int np = im.nch, w = im.w, h = im.h;
+    int maxUsed[3] = {0, 0, 0};
+    for (int k = 0; k < np; k++) { L.packed[k] = br.u8() != 0; maxUsed[k] = (int)br.u16(); }
+
+    RangeDecoder rd(br.p, br.end);
+    for (int k = 0; k < np; k++) {
+        if (!L.packed[k]) { L.n[k] = maxUsed[k] + 1; continue; }
+        BitModel m[2];
+        int prev = 1;
+        for (int v = 0; v < maxUsed[k]; v++) {
+            const int isUsed = rd.decode(m[prev]);
+            if (isUsed) L.inv[k].push_back((uint16_t)v);
+            prev = isUsed;
+        }
+        L.inv[k].push_back((uint16_t)maxUsed[k]);
+        L.n[k] = (int)L.inv[k].size();
+    }
+
+    int lo[3] = {0, 0, 0}, hi[3] = {L.n[0] - 1, 0, 0};
+    if (np == 3) ctBounds(L.ctrans, L.n, lo, hi);
+    im.alloc();
+    std::vector<Plane> planes(np);
+    for (int k = 0; k < np; k++) planes[k].init(w, lo[k], hi[k]);
+    std::vector<int32_t> xe(np == 3 ? w : 0);
+    Coder<false> cod(prm);
+    cod.rd = &rd;
+    for (int y = 0; y < h; y++) {
+        for (int k = 0; k < np; k++) {
+            const int32_t* x = nullptr;
+            if (k > 0 && prm.xplane) {      // erros dos planos que já foram lidos nesta linha
+                const int32_t* a = planes[0].e0;
+                if (k == 1) for (int i = 0; i < w; i++) xe[i] = std::abs(a[i]);
+                else { const int32_t* b = planes[1].e0; for (int i = 0; i < w; i++) xe[i] = (std::abs(a[i]) + std::abs(b[i]) + 1) >> 1; }
+                x = xe.data();
+            }
+            cod.codeRow(planes[k], y == 0, x);
+        }
+        // só com os 3 planos prontos é que se consegue voltar ao R, G, B
+        const int32_t* rows[3] = {planes[0].r0, np == 3 ? planes[1].r0 : nullptr, np == 3 ? planes[2].r0 : nullptr};
+        storeRow(im, L, y, rows);
+        for (int k = 0; k < np; k++) planes[k].nextRow();
+    }
+    return im;
+}
+
+}

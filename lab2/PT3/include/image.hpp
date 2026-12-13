@@ -32,6 +32,14 @@ struct Image {
         const uint8_t* p = &pix[2 * i];
         return bigEndian ? (p[0] << 8 | p[1]) : (p[1] << 8 | p[0]);
     }
+    inline void set(size_t i, int v) {
+        if (bytesPerSample == 1) { pix[i] = (uint8_t)v; return; }
+        uint8_t* p = &pix[2 * i];
+        if (bigEndian) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; }
+        else           { p[1] = (uint8_t)(v >> 8); p[0] = (uint8_t)v; }
+    }
+    void alloc() { pix.assign(samples() * bytesPerSample, 0); }
+    std::string makeHeader() const;   
 };
 
 std::vector<uint8_t> readFile(const std::string& path);
@@ -43,6 +51,8 @@ bool parsePNM(std::vector<uint8_t>&& file, Image& out, std::string* err = nullpt
 void parseRAW(std::vector<uint8_t>&& file, const RawSpec& spec, Image& out);
 
 Image loadImage(const std::string& path, const RawSpec& spec);
+
+void saveImage(const std::string& path, const Image& im);
 
 int guessEndian(const uint8_t* data, size_t nSamples, int w);
 

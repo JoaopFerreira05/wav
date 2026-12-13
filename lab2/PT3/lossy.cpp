@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <stdexcept>
 
 #include "include/cm.hpp"
 #include "include/dwt.hpp"
@@ -16,6 +17,7 @@ namespace {
 const uint8_t MAGIC[4] = {'I', 'C', 'Y', '1'};
 const int NCQ = 20;          
 const int MAXNB = 24;
+const int LLMAX = 1 << 26;   // limite de segurança para só ser atingido com ficheiros corrompidos
 
 inline int bitlen(uint32_t v) { return v ? 32 - __builtin_clz(v) : 0; }
 
@@ -84,8 +86,11 @@ inline int quantCtx(uint32_t a) {
     return q < NCQ ? q : NCQ - 1;
 }
 
+// Coeficientes da wavelet. O mesmo código codifica (ENC = true) e descodifica (ENC = false)
+template <bool ENC>
 struct CoefCoder {
     RangeEncoder* re = nullptr;
+    RangeDecoder* rd = nullptr;
     const LossyParams& prm;
     float lambda = 0.10f;
     int ctxMode = 1;
@@ -93,22 +98,23 @@ struct CoefCoder {
     explicit CoefCoder(const LossyParams& p) : prm(p) {}
 
     inline int bit(BitModel& m, int b) {
-        re->encode(m, b);
-        return b;
+        if constexpr (ENC) { re->encode(m, b); return b; }
+        else return rd->decode(m);
     }
     inline int mixBit(cm::Mix<NMIX>& m, int b) {
-        re->encodeP(4096 - m.p1, b);
+        if constexpr (ENC) re->encodeP(4096 - m.p1, b);
+        else b = rd->decodeP(4096 - m.p1);
         m.update(b);
         return b;
     }
     inline uint32_t direct(uint32_t v, int n) {
         if (n <= 0) return 0;
-        re->encodeDirect(v, n);
-        return v;
+        if constexpr (ENC) { re->encodeDirect(v, n); return v; }
+        else return rd->decodeDirect(n);
     }
     
     inline uint32_t codeUInt(BitModel* u, BitModel* m1, uint32_t v) {
-        int nb = bitlen(v), i = 0;
+        int nb = ENC ? bitlen(v) : 0, i = 0;
         while (i < MAXNB && bit(u[i], nb > i)) i++;
         nb = i;
         if (nb <= 1) return (uint32_t)nb;
@@ -119,22 +125,26 @@ struct CoefCoder {
     }
 
     
+    // Banda LL (miniatura da imagem): previsão pelos vizinhos, como no codec sem perdas
     void codeLL(int32_t* q, int stride, const Band& b, Models& M) {
         const float inv = 1.0f / b.step;
         for (int y = 0; y < b.h; y++) {
             int32_t* r = q + (size_t)y * stride;
             const int32_t* p = y ? r - stride : nullptr;
             for (int x = 0; x < b.w; x++) {
-                float f;
-                std::memcpy(&f, r + x, 4);
-                r[x] = (int32_t)std::lround(f * inv);
+                if constexpr (ENC) {
+                    float f;
+                    std::memcpy(&f, r + x, 4);
+                    r[x] = (int32_t)std::lround(f * inv);
+                }
                 int W = x ? r[x - 1] : (p ? p[0] : 0), N = p ? p[x] : W, NW = (p && x) ? p[x - 1] : N;
                 int mx = std::max(W, N), mn = std::min(W, N);
                 int pred = NW >= mx ? mn : NW <= mn ? mx : W + N - NW;
                 int c = quantCtx((uint32_t)(std::abs(W - NW) + std::abs(N - NW)));
-                int e = r[x] - pred;
+                int e = ENC ? r[x] - pred : 0;
                 uint32_t a = codeUInt(M.LLU[c], M.LLM, (uint32_t)std::abs(e));
                 if (a) { int neg = bit(M.LLS, e < 0); e = neg ? -(int)a : (int)a; } else e = 0;
+                if constexpr (!ENC) r[x] = std::max(-LLMAX, std::min(LLMAX, pred + e));
             }
         }
     }
@@ -154,6 +164,7 @@ struct CoefCoder {
     }
 
     
+    // Bandas de detalhe: quase tudo zeros.
     void codeBand(int32_t* q, int stride, const Band& b, const Band* parent, const Band* sib1, const Band* sib2,
                   Models& M, std::vector<int32_t>& pad) {
         if (b.w <= 0 || b.h <= 0) return;
@@ -161,7 +172,7 @@ struct CoefCoder {
         const int W4 = b.w + 4;
         pad.assign((size_t)3 * W4, 0);
         int32_t *a0 = &pad[2], *a1 = a0 + W4, *a2 = a1 + W4;        
-        const float inv = 1.0f / b.step;
+        [[maybe_unused]] const float inv = 1.0f / b.step;
         const int lvl = b.level > 3 ? 2 : b.level > 1 ? 1 : 0;
         const bool single = ctxMode == 0;      
         for (int y = 0; y < b.h; y++) {
@@ -210,23 +221,25 @@ struct CoefCoder {
                 uint32_t a = 0;
                 bool ready = false;
                 
-                float f;
-                std::memcpy(&f, r + x, 4);
-                float t = std::fabs(f) * inv;
-                uint32_t k = (uint32_t)t;
-                float frac = t - (float)k;
-                if (frac > 0.5f || (k == 0 && frac > 0.35f)) {
-                    for (int i = 1; i < NBIN; i++) prep(i);
-                    ready = true;
-                    float rLo = k == 0 ? mb[0].cost(0) : mb[0].cost(1) + magCost(k, mb, M.U[o][c]);
-                    float rHi = mb[0].cost(1) + magCost(k + 1, mb, M.U[o][c]);
-                    float jLo = frac * frac + lambda * rLo, jHi = (1 - frac) * (1 - frac) + lambda * rHi;
-                    if (jHi < jLo) k++;
+                if constexpr (ENC) {    //escolhe o nível com melhor compromisso erro (bits)
+                    float f;
+                    std::memcpy(&f, r + x, 4);
+                    float t = std::fabs(f) * inv;
+                    uint32_t k = (uint32_t)t;
+                    float frac = t - (float)k;
+                    if (frac > 0.5f || (k == 0 && frac > 0.35f)) {
+                        for (int i = 1; i < NBIN; i++) prep(i);
+                        ready = true;
+                        float rLo = k == 0 ? mb[0].cost(0) : mb[0].cost(1) + magCost(k, mb, M.U[o][c]);
+                        float rHi = mb[0].cost(1) + magCost(k + 1, mb, M.U[o][c]);
+                        float jLo = frac * frac + lambda * rLo, jHi = (1 - frac) * (1 - frac) + lambda * rHi;
+                        if (jHi < jLo) k++;
+                    }
+                    if (k) { if (k == 1) { s1 += t - 1; n1++; } else { s2 += t - k; n2++; } }
+                    a = k;
+                    v = f < 0 ? -(int)k : (int)k;
+                    r[x] = v;
                 }
-                if (k) { if (k == 1) { s1 += t - 1; n1++; } else { s2 += t - k; n2++; } }
-                a = k;
-                v = f < 0 ? -(int)k : (int)k;
-                r[x] = v;
                 if (mixBit(mb[0], v != 0)) {
                     if (!ready) for (int i = 1; i < NBIN; i++) prep(i);
                     int sw = x ? (r[x - 1] > 0 ? 1 : r[x - 1] < 0 ? 2 : 0) : 0;
@@ -234,7 +247,7 @@ struct CoefCoder {
                     int neg = bit(M.S[o][sw * 3 + sn], v < 0);
                     
                     uint32_t m = a - 1;
-                    int nb = bitlen(m), i = 0;
+                    int nb = ENC ? bitlen(m) : 0, i = 0;
                     BitModel* u = M.U[o][c];
                     while (i < MAXNB) {
                         int bb = i < NBIN - 1 ? mixBit(mb[i + 1], nb > i) : bit(u[i], nb > i);
@@ -251,6 +264,7 @@ struct CoefCoder {
                     a = rr + 1;
                     v = neg ? -(int)a : (int)a;
                 }
+                if constexpr (!ENC) r[x] = v;
                 a0[x] = (int32_t)a;
             }
             int32_t* tr = a2; a2 = a1; a1 = a0; a0 = tr;
@@ -353,6 +367,18 @@ struct ByteWriter {
     void f32(float f) { uint32_t v; std::memcpy(&v, &f, 4); u32(v); }
 };
 
+struct ByteReader {
+    const uint8_t* p;
+    const uint8_t* end;
+    void need(size_t n) const {
+        if ((size_t)(end - p) < n) throw std::runtime_error("ficheiro comprimido truncado");
+    }
+    uint32_t u8() { need(1); return *p++; }
+    uint32_t u16() { uint32_t hi = u8(); return hi << 8 | u8(); }
+    uint32_t u32() { uint32_t hi = u16(); return hi << 16 | u16(); }
+    float f32() { uint32_t v = u32(); float f; std::memcpy(&f, &v, 4); return f; }
+};
+
 double robustRange(const Image& im) {
     std::vector<uint32_t> h((size_t)1 << im.depthBits(), 0);
     size_t n = im.samples();
@@ -383,6 +409,21 @@ std::vector<uint8_t> encodePredictive(const Image& im, int delta) {
     out.push_back(2);
     out.insert(out.end(), body.begin(), body.end());
     return out;
+}
+
+// Índices quantizados para coeficientes (na mesma memória)
+void dequantize(std::vector<float>& plane, int stride, const std::vector<Band>& bands, float off1, float off2) {
+    for (const Band& b : bands)
+        for (int y = 0; y < b.h; y++) {
+            float* f = plane.data() + (size_t)(b.y0 + y) * stride + b.x0;
+            for (int x = 0; x < b.w; x++) {
+                int32_t q;
+                std::memcpy(&q, f + x, 4);
+                float a = (float)std::abs(q);
+                if (q && b.orient != 0) a += std::abs(q) == 1 ? off1 : off2;    // orient 0 = LL, sem desvio
+                f[x] = (q < 0 ? -a : a) * b.step;
+            }
+        }
 }
 
 }  
@@ -419,7 +460,7 @@ std::vector<uint8_t> lossyEncode(const Image& im, const LossyParams& prm) {
     for (int k = 0; k < np; k++) { bw.u8(0); bw.u8(0); }      
 
     RangeEncoder re(out);
-    CoefCoder cc(prm);
+    CoefCoder<true> cc(prm);
     cc.re = &re;
     cc.lambda = (float)prm.lambda;
     cc.ctxMode = prm.ctxMode;
@@ -459,4 +500,74 @@ std::vector<uint8_t> lossyEncode(const Image& im, const LossyParams& prm) {
     return out;
 }
 
-}  
+Image lossyDecode(const std::vector<uint8_t>& data) {
+    ByteReader br{data.data(), data.data() + data.size()};
+    br.need(4);
+    if (std::memcmp(br.p, MAGIC, 4) != 0) throw std::runtime_error("não é um ficheiro comprimido por este codec (ICY1)");
+    br.p += 4;
+
+    const uint32_t mode = br.u8();
+    if (mode == 2) return losslessDecode(std::vector<uint8_t>(br.p, br.end));
+    if (mode != 1) throw std::runtime_error("modo de codificação desconhecido");
+
+    Image im;
+    const uint32_t fl = br.u8();        // formato, canais, bytes e ordem dos bytes num só byte
+    const uint32_t iw = br.u32(), ih = br.u32();
+    im.maxval = (int)br.u16();
+    if ((fl & 3) > 2 || iw == 0 || ih == 0 || iw > 100000000u || ih > 100000000u ||
+        (uint64_t)iw * ih > (1ull << 33) || im.maxval < 1)
+        throw std::runtime_error("cabeçalho do ficheiro comprimido inválido");
+    im.fmt = (Format)(fl & 3);
+    im.nch = fl & 4 ? 3 : 1;
+    im.bytesPerSample = fl & 8 ? 2 : 1;
+    im.bigEndian = (fl & 16) != 0;
+    im.w = (int)iw; im.h = (int)ih;
+    const int w = im.w, h = im.h, np = im.nch;
+    const size_t n = (size_t)w * h;
+
+    const uint32_t lv = br.u8();
+    const int levels = lv & 0x7F;
+    const float step = br.f32();
+    if (levels > autoLevels(w, h) || !(step > 1e-6f && step < 1e6f)) throw std::runtime_error("cabeçalho do ficheiro comprimido inválido");
+    ColorXf X;
+    X.setIdentity();
+    if (np == 3) {
+        for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) X.m[i][j] = (int16_t)br.u16() / 16384.0;
+        X.computeInv();
+    }
+    float off[3][2];
+    for (int k = 0; k < np; k++) for (int i = 0; i < 2; i++) off[k][i] = (int8_t)br.u8() / 128.0f;
+
+    const LossyParams prm;
+    RangeDecoder rd(br.p, br.end);
+    CoefCoder<false> cc(prm);
+    cc.rd = &rd;
+    cc.ctxMode = lv & 0x80 ? 0 : 1;
+    std::vector<std::vector<float>> planes(np);
+    dwt::Scratch scratch;
+    for (int k = 0; k < np; k++) {
+        planes[k].assign(n, 0.f);
+        std::vector<Band> bands = makeBands(w, h, levels);
+        setSteps(bands, levels, step / std::sqrt(X.gain(k)));
+        cc.codePlane(reinterpret_cast<int32_t*>(planes[k].data()), w, bands);
+        dequantize(planes[k], w, bands, off[k][0], off[k][1]);
+        dwt::inverse(planes[k].data(), w, h, levels, scratch);
+    }
+
+    im.header = im.makeHeader();
+    im.alloc();
+    const float mv = (float)im.maxval;
+    auto put = [&](size_t i, float v) { v += 0.5f; im.set(i, v <= 0 ? 0 : v >= mv ? im.maxval : (int)v); };
+    if (np == 1) {
+        for (size_t i = 0; i < n; i++) put(i, planes[0][i]);
+        return im;
+    }
+    float iv[3][3];
+    for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) iv[i][j] = (float)X.inv[i][j];
+    const float *p0 = planes[0].data(), *p1 = planes[1].data(), *p2 = planes[2].data();
+    for (size_t i = 0; i < n; i++)
+        for (int c = 0; c < 3; c++) put(3 * i + c, iv[c][0] * p0[i] + iv[c][1] * p1[i] + iv[c][2] * p2[i]);
+    return im;
+}
+
+}

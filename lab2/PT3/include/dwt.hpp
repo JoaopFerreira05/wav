@@ -75,6 +75,39 @@ inline void forward(float* plane, int w, int h, int levels, Scratch& s) {
     }
 }
 
+// Inverso de vertBlock: desfaz a escala e depois os 4 passos, pela ordem contrária e com o sinal trocado
+inline void invVertBlock(float* plane, int stride, int x0, int bw, int h, float* buf) {
+    const int nl = (h + 1) / 2;
+    auto row = [&](int y) { return buf + (size_t)y * bw; };
+    auto unlift = [&](int start, float a) {
+        for (int y = start; y < h; y += 2) {
+            float* c = row(y);
+            const float* u = row(y - 1 < 0 ? 1 : y - 1);
+            const float* d = row(y + 1 >= h ? h - 2 : y + 1);
+            for (int x = 0; x < bw; x++) c[x] -= a * (u[x] + d[x]);
+        }
+    };
+    for (int y = 0; y < h; y++) {
+        const float* s = plane + (size_t)((y & 1) ? nl + y / 2 : y / 2) * stride + x0;
+        float* d = row(y);
+        const float k = 1.0f / ((y & 1) ? SH : SL);
+        for (int x = 0; x < bw; x++) d[x] = s[x] * k;
+    }
+    unlift(0, DELTA); unlift(1, GAMMA); unlift(0, BETA); unlift(1, ALPHA);
+    for (int y = 0; y < h; y++) std::memcpy(plane + (size_t)y * stride + x0, row(y), sizeof(float) * bw);
+}
+
+// Inverso de forward: do nível mais pequeno para o maior, primeiro as colunas e depois as linhas
+inline void inverse(float* plane, int w, int h, int levels, Scratch& s) {
+    s.prepare(w, h);
+    for (int l = levels - 1; l >= 0; l--) {
+        int cw = w, ch = h;
+        for (int i = 0; i < l; i++) { cw = (cw + 1) / 2; ch = (ch + 1) / 2; }
+        if (ch >= 2) for (int x = 0; x < cw; x += 32) invVertBlock(plane, w, x, cw - x < 32 ? cw - x : 32, ch, s.colBuf.data());
+        if (cw >= 2) for (int y = 0; y < ch; y++) inv1d(plane + (size_t)y * w, cw, s.rowTmp.data());
+    }
+}
+
 inline void synthesisGains(int levels, std::vector<double>& lowG, std::vector<double>& highG) {
     lowG.assign(levels + 1, 1.0); highG.assign(levels + 1, 1.0);
     const int n = 1 << (levels + 5);

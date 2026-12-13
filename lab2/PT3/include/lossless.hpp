@@ -25,6 +25,8 @@ struct LosslessParams {
 
 std::vector<uint8_t> losslessEncode(const Image& im, const LosslessParams& prm);
 
+Image losslessDecode(const std::vector<uint8_t>& data);
+
 bool losslessIsIndexable(const Image& im);
 
 }  

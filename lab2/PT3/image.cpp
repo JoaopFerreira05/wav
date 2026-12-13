@@ -40,6 +40,13 @@ void writeFile(const std::string& path, const uint8_t* data, size_t n) {
 }
 
 
+std::string Image::makeHeader() const {
+    if (fmt == Format::RAW) return "";
+    char b[64];
+    std::snprintf(b, sizeof b, "P%c\n%d %d\n%d\n", nch == 3 ? '6' : '5', w, h, maxval);
+    return b;
+}
+
 static bool pnmInt(const std::vector<uint8_t>& f, size_t& pos, long& val) {
     for (;;) {
         if (pos >= f.size()) return false;
@@ -107,6 +114,17 @@ Image loadImage(const std::string& path, const RawSpec& spec) {
     if (!parsePNM(std::move(f), im, &err))
         throw std::runtime_error("'" + path + "': " + err + " (para RAW indique -rows e -cols)");
     return im;
+}
+
+void saveImage(const std::string& path, const Image& im) {
+    FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) throw std::runtime_error("não foi possível criar '" + path + "'");
+    bool ok = true;
+    if (!im.header.empty()) ok &= std::fwrite(im.header.data(), 1, im.header.size(), f) == im.header.size();
+    if (!im.pix.empty()) ok &= std::fwrite(im.pix.data(), 1, im.pix.size(), f) == im.pix.size();
+    if (!im.trailer.empty()) ok &= std::fwrite(im.trailer.data(), 1, im.trailer.size(), f) == im.trailer.size();
+    std::fclose(f);
+    if (!ok) throw std::runtime_error("erro de escrita em '" + path + "'");
 }
 
 int guessEndian(const uint8_t* d, size_t n, int w) {

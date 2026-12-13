@@ -19,4 +19,6 @@ struct LossyParams {
 
 std::vector<uint8_t> lossyEncode(const Image& im, const LossyParams& prm);
 
+Image lossyDecode(const std::vector<uint8_t>& data);
+
 }  
