@@ -201,265 +201,148 @@ O programa imprime o erro absoluto máximo (\texttt{Max error}) e o PSNR em dB.
 
 \chapter{Parte II}
 
-\section{Exercício 4}
+\section{Exercício 4: Codec de Imagem Sem Perdas (img\_lossless)}
+
+O objetivo foi desenvolver um codec sem perdas para imagens RAW, PGM e PPM, garantindo que a descodificação reproduz exatamente o ficheiro original, incluindo o cabeçalho e eventuais bytes adicionais.
+
+\subsection{Encoder}
+
+O codificador foi implementado em C++17, com otimização \texttt{-O3}, e funciona numa única passagem. Cada amostra é predita a partir dos píxeis já processados e o resíduo é comprimido por codificação aritmética binária adaptativa. O descodificador reproduz as mesmas operações, não sendo necessário transmitir tabelas de probabilidades.
+
+O fluxo começa por identificar o formato, as dimensões e a profundidade das amostras. Em imagens PGM/PPM, o cabeçalho original é preservado. Para RAW, as dimensões e, quando aplicável, a ordem dos bytes são indicadas por argumentos. Se a compressão não for vantajosa ou a entrada não for válida, os dados são armazenados sem compressão.
+
+Para imagens com poucas cores, pode ser usado um modo de índices: é criada uma paleta ordenada por luminância e os índices são codificados com modelos adaptativos que consideram diferentes vizinhanças. Nas restantes imagens, o codec pode compactar o histograma, substituindo os valores utilizados pela sua ordem, desde que a tabela necessária não elimine o ganho de compressão.
+
+Nas imagens RGB, é selecionada uma de cinco transformadas inteiras e reversíveis, apresentadas na Tabela~\ref{tab:ct_ll}. A escolha é feita através da estimativa do custo de codificação de amostras da imagem, permitindo reduzir a correlação entre canais sem perder informação.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{cl}
+\toprule
+\texttt{-ct} & Planos transformados \\
+\midrule
+0 & $(R,\ G,\ B)$ \\
+1 & $(G,\ R-G,\ B-G)$ \\
+2 & YCoCg-R \\
+3 & $\big(\lfloor (R+2G+B)/4\rfloor,\ R-G,\ B-G\big)$ \\
+4 & $\big(G,\ R-G,\ B-\lfloor (R+G)/2\rfloor\big)$ \\
+\bottomrule
+\end{tabular}
+\caption{Transformadas de cor reversíveis disponíveis}
+\label{tab:ct_ll}
+\end{table}
+
+A predição combina quatro estimadores, baseados nos vizinhos e nos erros de predição recentes. Os seus pesos são adaptados ao desempenho local, dando maior importância aos estimadores que apresentam menor erro. Em alternativa, a opção \texttt{-fast} utiliza o preditor MED, mais rápido, mas potencialmente menos eficiente.
+
+O erro entre a amostra real e a predita é codificado por um codificador aritmético. A energia e os erros da vizinhança definem os contextos utilizados para estimar as probabilidades dos bits, que se adaptam durante a codificação. É ainda aplicada uma correção de viés para compensar erros sistemáticos da predição.
+
+\paragraph{Tempo e memória.}
+A implementação privilegia operações inteiras e utiliza apenas algumas linhas de referência por plano, evitando expandir toda a imagem para inteiros de maior dimensão. Os modelos adaptativos ocupam pouca memória, exceto no modo de índices, que pode exigir até cerca de 8 MiB. A memória de pico é da ordem da soma dos tamanhos da entrada e da saída.
+
+\subsection{Utilização}
+
+A compilação com \texttt{make} produz \texttt{bin/img\_lossless\_enc}:
+
+\begin{verbatim}
+bin/img_lossless_enc [opcoes] imagem.pgm|ppm comprimido
+bin/img_lossless_enc [opcoes] -rows R -cols C imagem.raw comprimido
+bin/img_lossless_enc [opcoes] -rows R -cols C -bpp 16 [-be|-le] \
+    imagem.raw comprimido
+\end{verbatim}
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lp{9.5cm}}
+\toprule
+Opção & Descrição \\
+\midrule
+\texttt{-rows}, \texttt{-cols} & Dimensões da imagem (obrigatórias em RAW) \\
+\texttt{-bpp 16} & Amostras RAW de 16 bits (por omissão, 8) \\
+\texttt{-be}, \texttt{-le} & Ordem dos bytes em RAW de 16 bits \\
+\texttt{-fast} & Utiliza o preditor MED \\
+\texttt{-ct N} & Força a transformada de cor $N\in\{0,\ldots,4\}$ \\
+\texttt{-nopal} & Desativa o modo de índices \\
+\texttt{-nopack} & Desativa a compactação do histograma \\
+\texttt{-v} & Apresenta tamanhos, bits por píxel e razão de compressão \\
+\bottomrule
+\end{tabular}
+\caption{Opções de \texttt{img\_lossless\_enc}}
+\label{tab:opts_ll_enc}
+\end{table}
 
 \section{Exercício 5}
 
-
 \chapter{Parte III}
+\section{Exercício 6: Codec de Imagem Com Perdas (img\_lossy)}
 
-\section{Exercício 6}
+O objetivo foi desenvolver um codec com perdas em que o parâmetro de qualidade $q\in\{1,\ldots,100\}$ controla o compromisso entre o tamanho do ficheiro e a distorção da imagem.
+
+\subsection{Encoder}
+
+O codificador foi implementado em C++17 (\texttt{-O3}) e segue uma arquitetura baseada em transformada: decorrelação de cor, transformada espacial, quantização e codificação de entropia. Foi escolhida a wavelet CDF 9/7, em vez de uma DCT por blocos, para evitar artefactos de blocos e explorar a distribuição de energia por sub-bandas.
+
+\paragraph{Transformadas.}
+A decorrelação de cor utiliza uma transformada de Karhunen--Loève $3\times3$, calculada a partir da covariância dos canais e adaptada a cada imagem. Em seguida, cada plano é decomposto pela wavelet CDF 9/7, através de \emph{lifting}, com extensão simétrica nas fronteiras e até cinco níveis de decomposição.
+
+\paragraph{Quantização e qualidade.}
+O passo de quantização é ajustado à sub-banda e ao plano, tendo em conta os ganhos da transformada wavelet e da inversa da transformada de cor. O parâmetro $q$ determina o passo global: valores baixos produzem ficheiros menores e maior distorção, enquanto valores elevados preservam mais detalhe. O mapeamento foi definido para que, em imagens de 8 bits, os valores $q=50$, $75$ e $90$ correspondam aproximadamente aos passos 16, 7 e 3, respetivamente.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lccccc}
+\toprule
+$q$ & 1 & 50 & 75 & 90 & 100 \\
+\midrule
+$f(q)$ & 0 & 0,40 & 0,57 & 0,73 & 1 \\
+$\Delta$ ($R=255$) & 127,5 & 16,3 & 6,8 & 3,0 & 0,75 \\
+\bottomrule
+\end{tabular}
+\caption{Nós do mapeamento qualidade--passo}
+\label{tab:qmap}
+\end{table}
+
+A quantização inclui uma decisão taxa-distorção nos casos em que a escolha do nível não é evidente. São comparados os custos dos níveis possíveis, considerando o erro de reconstrução e o número estimado de bits. Esta estratégia favorece a eliminação de coeficientes pequenos quando a poupança de taxa compensa a distorção introduzida. A reconstrução também é ajustada para aproximar o centroide dos coeficientes quantizados.
+
+\paragraph{Codificação dos coeficientes.}
+As sub-bandas são codificadas da mais grosseira para a mais fina, permitindo utilizar os coeficientes pai e vizinhos como contexto. A banda de aproximação é codificada por DPCM com o preditor MED. Nas bandas de detalhe, os coeficientes são representados por decisões binárias relativas à presença, sinal e magnitude. Vários modelos adaptativos, que consideram a vizinhança e a relação entre escalas, são combinados para estimar as probabilidades dos bits.
+
+\paragraph{Decisão híbrida.}
+Para imagens sintéticas, ruidosas ou com qualidade muito elevada, o modo wavelet pode não ser o mais eficiente. Nesses casos, o codificador avalia também um modo preditivo baseado no codec sem perdas do Exercício~4, aplicado a resíduos quantizados. O fluxo de menor dimensão é escolhido. A opção \texttt{-nohybrid} desativa esta seleção.
+
+\paragraph{Cabeçalho, tempo e memória.}
+O cabeçalho guarda o modo de codificação, o formato, as dimensões, o número de níveis, o passo de quantização e os parâmetros da transformada de cor. O processamento é realizado por plano, com complexidade proporcional ao número de píxeis. Quando o modo híbrido é selecionado, é necessária uma codificação adicional para comparar os resultados.
+
+\subsection{Utilização}
+
+A compilação com \texttt{make} produz \texttt{bin/img\_lossy\_enc}. O parâmetro \texttt{-q} define a qualidade, entre 1 e 100, sendo 75 o valor por omissão.
+
+\begin{verbatim}
+bin/img_lossy_enc -q Q [opcoes] imagem.pgm|ppm comprimido
+bin/img_lossy_enc -q Q [opcoes] -rows R -cols C imagem.raw comprimido
+bin/img_lossy_enc -q Q [opcoes] -rows R -cols C -bpp 16 [-be|-le] \
+    imagem.raw comprimido
+\end{verbatim}
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lp{9.5cm}}
+\toprule
+Opção & Descrição \\
+\midrule
+\texttt{-q Q} & Qualidade, de 1 (menor tamanho) a 100 (maior qualidade) \\
+\texttt{-rows}, \texttt{-cols}, \texttt{-bpp 16} & Dimensões e profundidade (RAW) \\
+\texttt{-be}, \texttt{-le} & Ordem dos bytes em RAW de 16 bits \\
+\texttt{-nohybrid} & Desativa o modo híbrido e força a wavelet \\
+\texttt{-v} & Apresenta tamanhos e bits por píxel \\
+\bottomrule
+\end{tabular}
+\caption{Opções de \texttt{img\_lossy\_enc}}
+\label{tab:opts_ly_enc}
+\end{table}
 
 \section{Exercício 7}
 
 
-\chapter{Conclusão}
-Conclusão.
-
-
-\end{document}\documentclass[11pt,a4paper]{report}
-\usepackage[utf8]{inputenc}
-\usepackage[portuguese]{babel}
-\usepackage[margin=2.5cm]{geometry}
-\usepackage{graphicx}
-\usepackage{booktabs}
-\usepackage{amsmath}
-\usepackage{hyperref}
-\usepackage{listings}
-\usepackage{xcolor}
-\usepackage{titlesec}
-\usepackage{float}
-\usepackage{indentfirst}
-
-\titleformat{\chapter}
-  {\normalfont\huge\bfseries}{}{0em}{}
-\titlespacing*{\chapter}{0pt}{0pt}{20pt}
-
-\setlength{\parskip}{0.6em}
-\setlength{\parindent}{15pt}
-
-\begin{document}
-
-\begin{titlepage}
-    \centering
-
-    {\Large {Universidade de Aveiro}\par}
-
-
-    \vspace{0.5cm}
-
-    {\Large \emph{Departamento de Eletrónica, Telecomunicações e Informática}\par}
-
-    \vfill
-
-    {\Huge \textbf{Lab 2}\par}
-    \vspace{0.5cm}
-    {\Large Informação e Codificação\par}
-
-    \vspace{1cm}
-    \includegraphics[width=0.2\textwidth]{ua_logo.png}\par
-
-    \vspace{3cm}
-
-    André Reis (119814)\par
-    Guilherme Sousa (119080)\par
-    João Ferreira (Número / ID)\par
-
-    \vfill
-
-    {\large Data\par}
-\end{titlepage}
-
-\begin{abstract}
-Resumo.
-\end{abstract}
-
-
-\tableofcontents
-\newpage
-
-\section{Introdução}
-Introdução
-
-
-\chapter{Parte I}
-
-\section{Exercício 1}
-
-\section{Exercício 2: Quantização Uniforme (wav\_quant)}
-
-O objetivo deste exercício consistiu no desenvolvimento de um programa, denominado \emph{wav\_quant}, capaz de reduzir o número de bits efetivos por amostra de um ficheiro de áudio no formato WAV, através de quantização escalar uniforme.
-
-\subsection{Implementação}
-
-Tal como no exercício 4, optámos por usar Python com a biblioteca \emph{numpy}. O módulo \emph{wave} lê e escreve no contentor WAV, e o numpy permite aplicar a quantização a todas as amostras de uma só vez, através de operações vetoriais.
-
-A quantização opera diretamente sobre os valores inteiros, pelo que os dados são convertidos para inteiros com sinal de 64 bits e organizados numa matriz $(N, C)$ com $N$ fotogramas e $C$ canais. As amostras de 8 bits, que no formato WAV são sem sinal, são centradas em zero subtraindo 128; as de 24 bits, para as quais não existe tipo nativo no numpy, são reconstruídas a partir dos 3 bytes com deslocamentos de bits, seguida de extensão de sinal.
-
-A entrada/saída (read\_wav, write\_wav) está separada da quantização. O programa suporta os canais mono, estéreo e multicanal e amostras de 8, 16, 24 e 32 bits, preservando a largura original na escrita. Assim, o ficheiro de saída tem o mesmo tamanho que o de entrada: apenas o número de níveis distintos utilizados é reduzido.
-
-\subsection{Quantização}
-
-Sendo $N_b$ a resolução original e $B$ o número de bits pretendido, descartam-se os $N_b - B$ bits menos significativos. O passo de quantização é
-\[
-\Delta = 2^{\,N_b - B},
-\]
-e os índices de quantização válidos pertencem ao intervalo $[-2^{B-1},\, 2^{B-1}-1]$. Se $B = N_b$, o sinal é devolvido sem alterações. Foram implementados três quantizadores:
-
-\begin{enumerate}
-    \item \textbf{Arredondamento (round):}
-    Cada amostra é aproximada ao nível de quantização mais próximo:
-    \[
-    q[n] = \left\lfloor \frac{x[n]}{\Delta} + \frac{1}{2} \right\rfloor, \qquad y[n] = q[n]\,\Delta,
-    \]
-    com $q[n]$ limitado ao intervalo de índices válidos, para não ultrapassar o último nível. O erro está contido em $[-\Delta/2, \Delta/2]$. É o modo por omissão e, em geral, o que produz menor erro.
-
-    \item \textbf{Truncatura (truncate):}
-    Os bits menos significativos são simplesmente descartados, o que equivale a arredondar sempre para baixo:
-    \[
-    y[n] = \left\lfloor \frac{x[n]}{\Delta} \right\rfloor \Delta.
-    \]
-    Na implementação, isto corresponde a um deslocamento aritmético para a direita seguido de um deslocamento para a esquerda de $N_b - B$ bits. O erro está em $(-\Delta, 0]$, o que introduz um desvio médio (componente DC) de aproximadamente $-\Delta/2$.
-
-    \item \textbf{Mid-rise (midrise):}
-    Trunca e soma meio passo, colocando o valor reconstruído no centro de cada intervalo:
-    \[
-    y[n] = \left\lfloor \frac{x[n]}{\Delta} \right\rfloor \Delta + \frac{\Delta}{2}.
-    \]
-    Elimina o desvio da truncatura e, como é característico dos quantizadores \emph{mid-rise}, não possui nível de reconstrução em zero.
-\end{enumerate}
-
-Em todos os casos, o resultado é limitado ao intervalo representável com $N_b$ bits, evitando overflow na escrita. A Tabela~\ref{tab:quant_exemplo} ilustra os três modos para uma amostra de 16 bits reduzida a 8 bits ($\Delta = 256$).
-
-\begin{table}[H]
-\centering
-\begin{tabular}{lcc}
-\toprule
-Modo & Cálculo & $y$ \\
-\midrule
-round & $\lfloor 1000/256 + 0.5 \rfloor \cdot 256 = 4 \cdot 256$ & 1024 \\
-truncate & $\lfloor 1000/256 \rfloor \cdot 256 = 3 \cdot 256$ & 768 \\
-midrise & $768 + 128$ & 896 \\
-\bottomrule
-\end{tabular}
-\caption{Quantização da amostra $x = 1000$ de 16 para 8 bits}
-\label{tab:quant_exemplo}
-\end{table}
-
-Como regra geral, cada bit removido degrada a relação sinal-ruído de quantização em cerca de 6~dB. Abaixo de aproximadamente 8 bits o ruído torna-se claramente audível e, com 1 a 3 bits, o sinal fica fortemente distorcido.
-
-\subsection{Utilização}
-
-\texttt{pip install numpy}
-
-\texttt{python3 wav\_quant.py input.wav output.wav bits [modo]}
-
-O argumento \texttt{bits} deve estar entre 1 e a resolução do ficheiro de entrada. O modo é opcional e, por omissão, é \texttt{round}.
-
-\begin{table}[H]
-\centering
-\label{tab:modos_quant}
-\begin{tabular}{lc}
-\toprule
-Quantizador & Modo \\
-\midrule
-Arredondamento & \texttt{round} \\
-Truncatura & \texttt{truncate} \\
-Mid-rise & \texttt{midrise} \\
-\bottomrule
-\end{tabular}
-\caption{Modos de quantização disponíveis}
-\end{table}
-
-\section{Exercício 3}
-
-\section{Exercício 4: Implementação de Efeitos de Áudio (wav\_effects)}
-
-O objetivo deste exercício consistiu no desenvolvimento de um programa, denominado \emph{wav\_effects}, capaz de aplicar transformações acústicas a ficheiros de áudio PCM no formato WAV.
-
-\subsection{Implementação}
-
-Optámos por usar Python com a biblioteca \emph{numpy}. O módulo \emph{wave} da biblioteca lê e escreve no contentor WAV, e o numpy permite expressar os efeitos como operações sobre arrays, com um código curto e legível e um desempenho.
-
-Os dados são convertidos para vírgula flutuante de 32 bits no intervalo $[-1,1]$, organizados numa matriz $(N, C)$ com $N$ fotogramas e $C$ canais. Esta representação torna os efeitos independentes da largura de amostra original e permite somar sinais sem overflow de inteiros.
-
-A entrada/saída (read\_wav, write\_wav) está separada dos efeitos.
-
- O programa suporta os canais mono, estéreo e multicanal e amostras PCM de 8, 16, 24 e 32 bits, preservando a largura original na escrita.
-
- \subsection{Efeitos}
-
-O sistema divide-se em funções modulares autónomas para cada efeito:
-
-\begin{enumerate}
-    \item \textbf{Eco Simples:}
-    Soma ao sinal original uma cópia atrasada e atenuada:
-    \[
-    y[n] = x[n] + a\,x[n-D], \qquad D = \lfloor \tau f_s \rfloor,
-    \]
-    com $\tau = 0.3$~s e $a = 0.7$. O buffer de saída tem $N + D$ amostras, para acomodar a cauda do eco, pelo que o ficheiro fica $0.3$~s mais longo.
-
-    \item \textbf{Ecos Múltiplos:}
-    Generaliza o eco simples com $K$ repetições cuja amplitude decai geometricamente:
-    \[
-    y[n] = \sum_{k=0}^{K} a^{k}\,x[n-kD],
-    \]
-    com $\tau = 0.25$~s, $a = 0.7$ e $K = 6$, ou seja, o sinal original seguido de seis ecos. A duração aumenta $K\tau = 1.5$~s. Como as repetições se sobrepõem quando o sinal é mais longo do que $D$, as amplitudes somam-se.
-
-    \item \textbf{Modulação de Amplitude:}
-     Multiplica o sinal por um oscilador de baixa frequência (LFO) sinusoidal, produzindo um efeito de tremolo:
-    \[
-    y[n] = x[n]\,m[n], \qquad m[n] = 1 - \frac{p}{2} + \frac{p}{2}\sin\!\left(2\pi f_m \frac{n}{f_s}\right),
-    \]
-    com profundidade $p = 0.8$ e $f_m = 4$~Hz. O ganho varia entre $1-p = 0.2$ e $1$. A duração mantém-se.
-
-    \item \textbf{Atraso Variável no Tempo:}
-    Soma ao sinal original uma cópia cujo atraso varia continuamente:
-    \[
-    y[n] = x[n] + 0.6\,x[n - d[n]], \qquad d[n] = D_0 + A\sin\!\left(2\pi f_m \frac{n}{f_s}\right),
-    \]
-    com $D_0 = 15$~ms, $A = 10$~ms e $f_m = 0.5$~Hz (o atraso oscila entre 5 e 25~ms). Este processo é conhecido como \emph{flanger}: a combinação do sinal com uma cópia de atraso curto é um filtro em pente, e a variação do atraso desloca os cortes espectrais ao longo do tempo. Como $s = n - d[n]$ é em geral fracionário, o valor é obtido por interpolação linear:
-    \[
-    x[s] \approx (1-\phi)\,x[\lfloor s \rfloor] + \phi\,x[\lfloor s \rfloor + 1], \qquad \phi = s - \lfloor s \rfloor.
-    \]
-    Arredondar $s$ para o inteiro mais próximo produziria saltos bruscos no atraso, audíveis como cliques e \emph{zipper noise}. Nas amostras iniciais, onde $s<0$, apenas se mantém $x[n]$. A duração do ficheiro não se altera.
-\end{enumerate}
-
-\subsection{Utilização}
-
-\texttt{pip install numpy}
-
-\texttt{python3 wav\_effects.py input.wav output.wav sigla}
-
-\begin{table}[H]
-\centering
-\label{tab:efeitos}
-\begin{tabular}{lc}
-\toprule
-Efeito & Sigla \\
-\midrule
-Eco Simples & \texttt{se} \\
-Ecos Múltiplos & \texttt{me} \\
-Modulação de Amplitude & \texttt{am} \\
-Atraso Variável no Tempo & \texttt{vd} \\
-\bottomrule
-\end{tabular}
-\caption{Efeitos de áudio disponíveis}
-\end{table}
-
-
-\chapter{Parte II}
-
-\section{Exercício 5}
-
-\section{Exercício 6}
-
-
-\chapter{Parte III}
-
-\section{Exercício 7}
-
-\section{Exercício 8}
 
 
 \chapter{Conclusão}
