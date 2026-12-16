@@ -1,0 +1,79 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[portuguese]{babel}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{indentfirst}
+\usepackage{hyperref}
+
+\setlength{\parskip}{0.6em}
+\setlength{\parindent}{15pt}
+
+\begin{document}
+
+\begin{titlepage}
+    \centering
+    {\Large Universidade de Aveiro\par}
+    \vspace{0.5cm}
+    {\Large \emph{Departamento de Eletrónica, Telecomunicações e Informática}\par}
+    \vfill
+    {\Huge \textbf{Lab 2}\par}
+    \vspace{0.5cm}
+    {\Large Informação e Codificação\par}
+    \vspace{0.5cm}
+    {\Large Declaração de Utilização de Inteligência Artificial\par}
+    \vspace{1cm}
+    \includegraphics[width=0.2\textwidth]{ua_logo.png}\par
+    \vspace{3cm}
+    André Reis (119814)\par
+    Guilherme Sousa (119080)\par
+    João Ferreira (Número / ID)\par
+    \vfill
+    {\large Dezembro de 2026\par}
+\end{titlepage}
+
+\section{Enquadramento}
+
+Este documento complementa o relatório do Lab~2 e descreve de forma transparente a forma como foram utilizadas ferramentas de inteligência artificial (IA) generativa durante a realização do trabalho. A IA foi usada como ferramenta de apoio, de forma semelhante à consulta de documentação ou de um colega. A conceção dos programas e dos codecs, as decisões técnicas, a implementação, a execução das experiências e a interpretação dos resultados são da responsabilidade do grupo.
+
+\section{Ferramenta utilizada}
+
+Foi utilizado um assistente de IA conversacional baseado em modelos de linguagem (Claude, da Anthropic). O assistente não teve acesso direto ao repositório de forma autónoma: foram-lhe fornecidos excertos de código, mensagens de erro do compilador e partes do texto do relatório, conforme a necessidade.
+
+\section{Tarefas em que a IA foi utilizada}
+
+\subsection{Apoio na escrita de partes do relatório}
+
+A IA foi utilizada para ajudar a redigir e a rever algumas partes do relatório. Em concreto, foi usada para:
+\begin{itemize}
+\item rever a clareza e a correção do português em secções escritas pelo grupo;
+\item sugerir a organização das secções (implementação, descodificador, utilização, resultados), de forma a manter uma estrutura uniforme entre exercícios;
+\item ajudar a redigir texto descritivo a partir de notas, do código e dos resultados obtidos pelo grupo, bem como a formatar tabelas e expressões em \LaTeX.
+\end{itemize}
+Os valores numéricos apresentados no relatório resultam da execução dos programas desenvolvidos pelo grupo e dos testes realizados. Todo o texto produzido com apoio da IA foi lido, verificado contra o código e os resultados e, quando necessário, corrigido pelo grupo.
+
+\subsection{Deteção de erros de sintaxe e de compilação}
+
+Durante o desenvolvimento em C++ e em Python, a IA foi utilizada para ajudar a identificar a causa de erros de sintaxe e de compilação a partir das mensagens do compilador ou do interpretador. Exemplos típicos foram variáveis usadas sem estarem declaradas, incompatibilidades de tipos, \emph{includes} em falta e avisos do compilador com \texttt{-Wall -Wextra}. Nestes casos, a IA apontou a origem provável do erro e o grupo aplicou e testou a correção. Algumas destas correções estão assinaladas no código com o comentário \texttt{[acrescentado]}.
+
+\subsection{Apoio na estruturação do código}
+
+A IA foi consultada sobre a organização do código, nomeadamente:
+\begin{itemize}
+\item a separação entre entrada/saída de ficheiros, interpretação de argumentos e processamento, em cabeçalhos e ficheiros fonte distintos;
+\item a partilha de código entre codificador e descodificador, de forma a que ambos executem exatamente as mesmas operações de modelação;
+\item a organização dos \texttt{Makefile}, com compilação separada dos objetos comuns aos dois executáveis.
+\end{itemize}
+As sugestões foram avaliadas pelo grupo e adaptadas ao código existente. A lógica dos algoritmos (predição, transformadas, quantização e codificação de entropia) foi implementada pelo grupo.
+
+\section{Verificação}
+
+Todo o conteúdo obtido com apoio da IA foi verificado pelo grupo antes de ser incluído no trabalho. No código, as alterações foram compiladas e testadas: no codec sem perdas, verificou-se que a descodificação reproduz o ficheiro original byte a byte; no codec com perdas, a distorção foi medida com o \texttt{img\_cmp}. No relatório, os valores e as afirmações técnicas foram confrontados com o código e com os resultados das experiências.
+
+\section{Considerações finais}
+
+A utilização de IA permitiu poupar tempo em tarefas de apoio, como a correção de erros de compilação, a organização do código e a revisão do texto, permitindo ao grupo concentrar-se no desenvolvimento e na avaliação dos codecs. O grupo assume a total responsabilidade pelo conteúdo entregue.
+
+\end{document}

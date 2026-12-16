@@ -48,11 +48,11 @@
 
     \vfill
 
-    {\large Data\par}
+    {\large Dezembro de 2026\par}
 \end{titlepage}
 
 \begin{abstract}
-Resumo.
+Este relatório descreve o segundo trabalho prático de Informação e Codificação, dedicado à codificação de imagens nos formatos RAW, PGM e PPM, com 8 e 16 bits por amostra. Na Parte I foram desenvolvidas ferramentas de análise: um programa que calcula histogramas e entropias (\emph{img\_hist}), um quantizador escalar uniforme (\emph{img\_quant}) e um comparador de imagens que mede o erro máximo e o PSNR (\emph{img\_cmp}). Na Parte II foi implementado um codec sem perdas em C++, baseado em predição adaptativa, transformadas de cor reversíveis e codificação aritmética binária com modelação de contexto. Em média, este codec gera ficheiros mais pequenos do que o PNG, o JPEG~2000, o WebP sem perdas e o \texttt{xz} em todos os conjuntos de teste. Na Parte III foi desenvolvido um codec com perdas baseado na transformada de Karhunen--Loève, na wavelet CDF~9/7 e em quantização com otimização taxa-distorção. À mesma taxa, este codec obtém um PSNR superior ao do JPEG, do JPEG~2000 e do WebP nos conjuntos testados.
 \end{abstract}
 
 
@@ -60,12 +60,95 @@ Resumo.
 \newpage
 
 \section{Introdução}
-Introdução
+
+A compressão de imagem procura representar uma imagem com o menor número de bits possível, explorando a redundância estatística entre píxeis vizinhos e entre canais de cor. A compressão sem perdas garante que a imagem descodificada é idêntica à original, mas está limitada pela entropia da fonte. A compressão com perdas admite alguma distorção, controlada por um parâmetro de qualidade, em troca de taxas muito inferiores.
+
+O trabalho está dividido em três partes. A Parte I (Exercícios 1 a 3) reúne as ferramentas de análise que sustentam o resto do trabalho: o histograma e a entropia, que indicam quanto se pode esperar comprimir; a quantização escalar, que introduz distorção de forma controlada; e a comparação de imagens, que a mede. A Parte II (Exercícios 4 e 5) apresenta o codec sem perdas \emph{img\_lossless} e compara-o com codecs de referência. A Parte III (Exercícios 6 e 7) apresenta o codec com perdas \emph{img\_lossy}, as experiências que justificam as suas escolhas e a comparação com JPEG, JPEG~2000 e WebP.
+
+Os testes utilizaram as imagens fornecidas: 7 imagens PGM de 8 bits, 12 imagens PPM a cores, 23 imagens Kodak PPM com paleta de 256 cores e 4 imagens RAW de 16 bits (big-endian). Os tempos foram medidos numa máquina Linux com dois núcleos, sem GPU.
 
 
 \chapter{Parte I}
 
-\section{Exercício 1}
+\section{Exercício 1: Histograma e Entropia (img\_hist)}
+
+O objetivo deste exercício consistiu no desenvolvimento de um programa, denominado \emph{img\_hist}, que calcula o histograma dos valores dos píxeis de uma imagem RAW, PGM ou PPM (um histograma por canal, no caso do PPM) e a respetiva entropia de primeira ordem. O programa calcula também os histogramas e as entropias das diferenças entre cada píxel e o vizinho da esquerda e o vizinho de cima. Estas diferenças são o preditor mais simples possível e permitem estimar o ganho que um codec preditivo pode obter.
+
+\subsection{Implementação}
+
+O programa foi escrito em C++17. A leitura dos ficheiros e a interpretação dos argumentos estão num cabeçalho próprio (\texttt{imgs.hpp}). Nos ficheiros PGM e PPM, o cabeçalho é lido diretamente, incluindo comentários iniciados por \texttt{\#}. Nos ficheiros RAW, as dimensões, a profundidade e a ordem dos bytes são indicadas na linha de comandos.
+
+A imagem é percorrida linha a linha, guardando apenas a linha atual e a anterior. Para cada amostra são incrementados três histogramas: o do valor, o da diferença horizontal $x[i,j]-x[i,j-1]$ e o da diferença vertical $x[i,j]-x[i-1,j]$. Como as diferenças variam entre $-(2^b-1)$ e $2^b-1$, os histogramas das diferenças têm $2^{b+1}-1$ posições, deslocadas de forma a que o zero fique no centro. Os contadores são de 64 bits, o que evita overflow nas imagens de 16 bits de maior dimensão.
+
+A opção \texttt{-bits A-B} restringe a análise aos bits $A$ a $B$ de cada amostra, através de um deslocamento e de uma máscara. Isto permite, por exemplo, analisar apenas os bits mais significativos ou os menos significativos de uma imagem de 16 bits. O gráfico é gravado em SVG, sem dependências externas, e pode também ser exportado em CSV ou desenhado de forma resumida no terminal.
+
+\subsection{Entropia}
+
+Sendo $p_k$ a frequência relativa do valor $k$, a entropia de primeira ordem é
+\[
+H = -\sum_k p_k \log_2 p_k \quad \text{(bits por amostra)}.
+\]
+Este valor é um limite inferior para um codificador que trate cada amostra de forma independente. A entropia das diferenças indica quanto se ganha ao explorar a correlação espacial com um preditor simples.
+
+A Figura~\ref{fig:hist_lena} mostra o resultado para a imagem \texttt{lena.pgm}. O histograma dos valores é largo e irregular, com $H = 7{,}44$ bits, muito perto dos 8 bits da representação original. Os histogramas das diferenças estão concentrados em torno de zero, com uma forma próxima de uma distribuição Laplaciana, e a entropia desce para $5{,}05$ bits (horizontal) e $4{,}66$ bits (vertical).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{figs/h_lena_pgm.pdf}
+\caption{Histogramas de \texttt{lena.pgm} produzidos pelo \texttt{img\_hist -diff}: valores e diferenças horizontais e verticais}
+\label{fig:hist_lena}
+\end{figure}
+
+A Tabela~\ref{tab:entropias} resume as entropias de algumas imagens. Nas imagens PPM, os valores são a soma das entropias dos três canais, ou seja, bits por píxel.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lccc}
+\toprule
+Imagem & $H$(valores) & $H$(dif. horizontal) & $H$(dif. vertical) \\
+\midrule
+\texttt{lena.pgm} & 7,44 & 5,05 & 4,66 \\
+\texttt{barbara.pgm} & 7,47 & 6,02 & 5,34 \\
+\texttt{us000029.7.pgm} & 3,04 & 2,57 & 2,80 \\
+\texttt{lena.ppm} (R+G+B) & 21,82 & 15,64 & 14,61 \\
+\texttt{monarch.ppm} (R+G+B) & 21,47 & 13,67 & 13,77 \\
+\texttt{baboon.ppm} (R+G+B) & 22,93 & 19,54 & 20,36 \\
+\texttt{jkt19980403\ldots.raw} (16 bits) & 5,98 & 5,50 & 5,48 \\
+\bottomrule
+\end{tabular}
+\caption{Entropias de primeira ordem (bits por píxel)}
+\label{tab:entropias}
+\end{table}
+
+As imagens suaves (\texttt{lena}, \texttt{monarch}) beneficiam muito da predição, enquanto as imagens com muita textura (\texttt{baboon}, \texttt{barbara}) ganham menos. A análise por bits também é informativa: em \texttt{lena.pgm}, os 4 bits menos significativos têm $H = 4{,}00$ bits e as suas diferenças têm entropia ainda maior ($4{,}58$ bits), ou seja, comportam-se como ruído. Pelo contrário, as diferenças dos 4 bits mais significativos têm apenas $1{,}53$ bits. Grande parte da informação difícil de comprimir está, portanto, nos bits menos significativos, o que justifica a quantização como forma de reduzir a taxa.
+
+\subsection{Utilização}
+
+\begin{verbatim}
+make
+./img_hist [opcoes] imagem.pgm|ppm
+./img_hist [opcoes] -rows L -cols C [-bpp 16 [-be|-le]] imagem.raw
+\end{verbatim}
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lp{9.5cm}}
+\toprule
+Opção & Descrição \\
+\midrule
+\texttt{-bits A-B} & Analisa apenas os bits $A$ a $B$ de cada amostra (0 = menos significativo) \\
+\texttt{-o F.svg} & Ficheiro do gráfico (por omissão, \texttt{imagem.hist.svg}) \\
+\texttt{-diff} & Desenha também os histogramas das diferenças \\
+\texttt{-log} & Eixo vertical logarítmico \\
+\texttt{-csv F.csv} & Grava os histogramas em CSV \\
+\texttt{-ascii} & Desenha um histograma resumido no terminal \\
+\texttt{-noplot} & Não grava o gráfico \\
+\texttt{-rows}, \texttt{-cols}, \texttt{-bpp}, \texttt{-be}, \texttt{-le} & Parâmetros de imagens RAW \\
+\bottomrule
+\end{tabular}
+\caption{Opções do programa \texttt{img\_hist}}
+\label{tab:opts_hist}
+\end{table}
 
 \section{Exercício 2: Scalar Quantization (img\_quant)}
 
@@ -150,7 +233,7 @@ O objetivo deste exercício consistiu no desenvolvimento de um programa, denomin
 
 \subsection{Implementação}
 
-Tal como nos exercícios anteriores, optou-se por Python com \emph{numpy}, já que ambas as métricas se reduzem a operações vetoriais sobre a diferença entre duas matrizes de píxeis, calculadas de uma só vez sobre toda a imagem. A leitura das imagens é feita com a biblioteca \emph{Pillow}, que suporta nativamente os formatos PGM (8 e 16 bpp) e PPM, bem como outros formatos comuns.
+Tal como no exercício anterior, optou-se por Python com \emph{numpy}, já que ambas as métricas se reduzem a operações vetoriais sobre a diferença entre duas matrizes de píxeis, calculadas de uma só vez sobre toda a imagem. A leitura das imagens é feita com a biblioteca \emph{Pillow}, que suporta nativamente os formatos PGM (8 e 16 bpp) e PPM, bem como outros formatos comuns.
 
 Cada imagem é convertida numa matriz numpy de inteiros com dimensões $(H, W, C)$, com $C = 1$ para imagens em tons de cinzento e $C = 3$ para imagens RGB. Desta forma, o mesmo código trata imagens de um ou três canais sem distinção. Imagens com paleta (modo \emph{P}) são convertidas previamente para RGB, para que se comparem os valores de cor reais e não os índices da paleta. O valor máximo de um píxel, $MAX$, é determinado a partir da profundidade da imagem original: $255$ para 8 bits por píxel/canal e $65535$ para 16 bits.
 
@@ -239,15 +322,31 @@ O erro entre a amostra real e a predita é codificado por um codificador aritmé
 \paragraph{Tempo e memória.}
 A implementação privilegia operações inteiras e utiliza apenas algumas linhas de referência por plano, evitando expandir toda a imagem para inteiros de maior dimensão. Os modelos adaptativos ocupam pouca memória, exceto no modo de índices, que pode exigir até cerca de 8 MiB. A memória de pico é da ordem da soma dos tamanhos da entrada e da saída.
 
+\subsection{Decoder}
+
+O descodificador, \texttt{img\_lossless\_dec}, não recebe opções: o formato, as dimensões, o número de canais, a profundidade, a ordem dos bytes, o cabeçalho original e os bytes que se seguem aos píxeis estão guardados no ficheiro comprimido. Isto é válido também para RAW, pelo que não é necessário repetir \texttt{-rows} e \texttt{-cols} na descodificação.
+
+Os campos do ficheiro são lidos pela mesma ordem em que o codificador os escreveu: identificador \texttt{ICL1}, formato, canais, bytes por amostra, ordem dos bytes, largura, altura, \emph{maxval}, cabeçalho original, bytes finais e modo de codificação. Antes de alocar memória, os valores do cabeçalho são validados, para que um ficheiro corrompido produza uma mensagem de erro e não um acesso fora dos limites. Existem três modos:
+\begin{itemize}
+\item \textbf{Armazenado}: o ficheiro original foi guardado sem compressão e é copiado diretamente.
+\item \textbf{Paleta}: a paleta é lida e os índices são descodificados com os mesmos modelos de contexto do codificador, sendo depois convertidos de volta para os valores de cor.
+\item \textbf{Preditivo}: são lidos a transformada de cor, os parâmetros do preditor e a tabela de compactação do histograma de cada canal. Em seguida, cada linha é reconstruída plano a plano.
+\end{itemize}
+
+No modo preditivo, a reconstrução é o inverso exato da codificação. O cálculo da predição, a escolha dos contextos e a adaptação das probabilidades dependem apenas de píxeis já descodificados, pelo que o descodificador obtém exatamente o mesmo estado que o codificador tinha nesse ponto. Para garantir que os dois lados nunca divergem, o núcleo do codec é uma única classe parametrizada, \texttt{Coder<true>} para codificar e \texttt{Coder<false>} para descodificar: o mesmo código decide os contextos e o parâmetro de modelo apenas troca a escrita de um bit pela sua leitura. O píxel é obtido como $x = \hat{x} + e$, onde $\hat{x}$ é a predição e $e$ o erro descodificado. Só depois de os três planos de uma linha estarem completos é aplicada a transformada de cor inversa e, se necessário, a tabela inversa da compactação do histograma. Finalmente, a imagem é gravada com o cabeçalho original, pelo que o ficheiro de saída é idêntico ao original byte a byte.
+
+O descodificador tem o mesmo custo computacional que o codificador, exceto a estimativa da melhor transformada de cor, que só é feita na codificação. A memória utilizada também é semelhante: algumas linhas de trabalho por plano e a imagem de saída.
+
 \subsection{Utilização}
 
-A compilação com \texttt{make} produz \texttt{bin/img\_lossless\_enc}:
+A compilação com \texttt{make} produz \texttt{bin/img\_lossless\_enc} e \texttt{bin/img\_lossless\_dec}:
 
 \begin{verbatim}
 bin/img_lossless_enc [opcoes] imagem.pgm|ppm comprimido
 bin/img_lossless_enc [opcoes] -rows R -cols C imagem.raw comprimido
 bin/img_lossless_enc [opcoes] -rows R -cols C -bpp 16 [-be|-le] \
     imagem.raw comprimido
+bin/img_lossless_dec comprimido imagem_saida
 \end{verbatim}
 
 \begin{table}[H]
@@ -270,7 +369,53 @@ Opção & Descrição \\
 \label{tab:opts_ll_enc}
 \end{table}
 
-\section{Exercício 5}
+\section{Exercício 5: Comparação com Outros Codecs Sem Perdas}
+
+Para avaliar o \emph{img\_lossless}, comparou-se o seu desempenho com o de quatro alternativas: PNG (nível de compressão 9), JPEG~2000 sem perdas (transformada wavelet 5/3 reversível), WebP sem perdas (método 4, apenas para 8 bits) e o compressor genérico \texttt{xz -9} aplicado ao ficheiro. Os três codecs de imagem foram executados através da biblioteca Pillow e o nosso codec através dos executáveis. Em todos os casos verificou-se que a imagem descodificada é idêntica à original.
+
+A taxa é medida em bits por píxel (bpp). Nas imagens a cores, conta o píxel completo (R, G e B), pelo que o ficheiro original tem 24 bpp. Nas imagens PGM tem 8 bpp e nas RAW 16 bpp.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lccccc}
+\toprule
+Conjunto & Nosso & PNG & JPEG 2000 & WebP & \texttt{xz -9} \\
+\midrule
+PGM, 8 bits (7) & \textbf{3,74} & 4,28 & 3,96 & 3,91 & 4,68 \\
+PPM, 24 bits (12) & \textbf{12,02} & 14,88 & 14,38 & 12,36 & 16,53 \\
+Kodak, 256 cores (23) & \textbf{3,01} & 10,62 & 14,00 & 4,18 & 4,75 \\
+RAW, 16 bits (4) & \textbf{7,13} & 9,14 & 7,35 & --- & 7,67 \\
+\bottomrule
+\end{tabular}
+\caption{Taxa média sem perdas (bpp; menor é melhor). Entre parênteses, o número de imagens}
+\label{tab:cmp_lossless}
+\end{table}
+
+O nosso codec obteve a menor taxa média em todos os conjuntos. Face ao melhor concorrente, a redução foi de 4\% nas imagens PGM (face ao WebP), 3\% nas imagens PPM (face ao WebP), 3\% nas imagens RAW de 16 bits (face ao JPEG~2000) e 28\% nas imagens Kodak (face ao WebP). Em termos de razão de compressão, as imagens PGM ficam com cerca de metade do tamanho ($8/3{,}74 = 2{,}14$), as PPM com $24/12{,}02 = 2{,}0$ e as RAW com $16/7{,}13 = 2{,}24$.
+
+A comparação com a Tabela~\ref{tab:entropias} mostra o efeito da modelação de contexto. Em \texttt{lena.pgm}, o codec obtém 4,13 bpp, abaixo dos 4,66 bits da entropia das diferenças verticais, porque o preditor adaptativo erra menos do que a diferença simples e o codificador aritmético explora a variação local da distribuição dos erros.
+
+As maiores diferenças ocorrem em imagens com poucas cores. As imagens Kodak fornecidas têm apenas 256 cores, e o PNG e o JPEG~2000 tratam-nas como RGB comum, chegando a ser piores do que o \texttt{xz}. O nosso codec deteta o número reduzido de cores e usa o modo de paleta, o que explica a vantagem de 28\%. O mesmo acontece em \texttt{arial.ppm} (4,37 bpp, contra 14,72 do PNG). Nas imagens naturais, o WebP é o concorrente mais próximo, e em \texttt{lena.ppm} e \texttt{bike3.ppm} chega a ser ligeiramente melhor (1,1\% e 0,1\%, respetivamente).
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lcccccc}
+\toprule
+& \multicolumn{2}{c}{PGM} & \multicolumn{2}{c}{PPM} & \multicolumn{2}{c}{RAW 16 bits} \\
+Codec & Cod. & Desc. & Cod. & Desc. & Cod. & Desc. \\
+\midrule
+Nosso & 82 & 70 & 127 & 118 & 561 & 456 \\
+PNG & 106 & 11 & 104 & 13 & 1232 & 57 \\
+JPEG 2000 & 101 & 84 & 160 & 136 & 971 & 817 \\
+WebP & 711 & 16 & 482 & 12 & --- & --- \\
+\texttt{xz -9} & 386 & 46 & 445 & 64 & 6040 & 339 \\
+\bottomrule
+\end{tabular}
+\caption{Tempo médio por imagem (ms)}
+\label{tab:tempo_lossless}
+\end{table}
+
+A Tabela~\ref{tab:tempo_lossless} mostra os tempos médios. Os tempos do nosso codec incluem o arranque do processo e a leitura e escrita dos ficheiros, enquanto os restantes codecs (exceto o \texttt{xz}) correm dentro do mesmo processo Python. Mesmo assim, a codificação é tão rápida quanto a do PNG e do JPEG~2000 e bastante mais rápida do que a do WebP e do \texttt{xz}. A descodificação é mais lenta do que a do PNG e do WebP, porque o nosso codec é simétrico: o descodificador tem de repetir toda a predição e a modelação de contexto, píxel a píxel. Os codecs baseados em dicionário (PNG, WebP e \texttt{xz}) descodificam muito mais depressa do que codificam.
 
 \chapter{Parte III}
 \section{Exercício 6: Codec de Imagem Com Perdas (img\_lossy)}
@@ -312,15 +457,30 @@ Para imagens sintéticas, ruidosas ou com qualidade muito elevada, o modo wavele
 \paragraph{Cabeçalho, tempo e memória.}
 O cabeçalho guarda o modo de codificação, o formato, as dimensões, o número de níveis, o passo de quantização e os parâmetros da transformada de cor. O processamento é realizado por plano, com complexidade proporcional ao número de píxeis. Quando o modo híbrido é selecionado, é necessária uma codificação adicional para comparar os resultados.
 
+\subsection{Decoder}
+
+O descodificador, \texttt{img\_lossy\_dec}, também não precisa de opções. Depois de validar o identificador \texttt{ICY1}, lê o modo de codificação. Se o codificador escolheu o modo preditivo, o resto do ficheiro é entregue ao descodificador do Exercício~4, que reconstrói a imagem a partir dos resíduos quantizados. Caso contrário, segue-se o caminho inverso da wavelet:
+\begin{enumerate}
+\item Leitura do cabeçalho: formato, dimensões, \emph{maxval}, número de níveis, passo de quantização global, matriz da KLT ($3\times3$, em vírgula fixa com 14 bits fracionários) e desvios de reconstrução de cada plano. Os valores são validados antes de alocar memória.
+\item Para cada plano, os passos de cada sub-banda são recalculados a partir do passo global, dos ganhos da wavelet e do ganho da KLT inversa, com as mesmas funções usadas pelo codificador. Desta forma, os passos não precisam de ser transmitidos.
+\item Os índices dos coeficientes são descodificados pela mesma ordem (da sub-banda mais grosseira para a mais fina) e com o mesmo modelo de contexto. Tal como no Exercício~4, a classe que modela os coeficientes é partilhada pelos dois lados (\texttt{CoefCoder<false>} para descodificar).
+\item Desquantização: cada índice $q \neq 0$ é reconstruído como $\hat{c} = \mathrm{sinal}(q)\,(|q| - \delta)\,\Delta_b$, onde $\delta$ é o desvio transmitido, que aproxima o centroide do intervalo em vez do seu ponto médio.
+\item Wavelet CDF~9/7 inversa, por \emph{lifting}, nível a nível.
+\item KLT inversa (nas imagens a cores), arredondamento e limitação ao intervalo $[0, maxval]$.
+\end{enumerate}
+
+A imagem é gravada no formato original (PGM, PPM ou RAW, com a mesma profundidade e ordem dos bytes), pelo que pode ser comparada diretamente com o \texttt{img\_cmp}.
+
 \subsection{Utilização}
 
-A compilação com \texttt{make} produz \texttt{bin/img\_lossy\_enc}. O parâmetro \texttt{-q} define a qualidade, entre 1 e 100, sendo 75 o valor por omissão.
+A compilação com \texttt{make} produz \texttt{bin/img\_lossy\_enc} e \texttt{bin/img\_lossy\_dec}. O parâmetro \texttt{-q} define a qualidade, entre 1 e 100, sendo 75 o valor por omissão.
 
 \begin{verbatim}
 bin/img_lossy_enc -q Q [opcoes] imagem.pgm|ppm comprimido
 bin/img_lossy_enc -q Q [opcoes] -rows R -cols C imagem.raw comprimido
 bin/img_lossy_enc -q Q [opcoes] -rows R -cols C -bpp 16 [-be|-le] \
     imagem.raw comprimido
+bin/img_lossy_dec comprimido imagem_saida
 \end{verbatim}
 
 \begin{table}[H]
@@ -340,13 +500,120 @@ Opção & Descrição \\
 \label{tab:opts_ly_enc}
 \end{table}
 
-\section{Exercício 7}
+\subsection{Experiências}
+
+As escolhas do codificador foram validadas com o programa \texttt{experiencias} (\texttt{make experiencias}), que codifica todas as imagens com cada variante e compara o PSNR médio à mesma taxa. Nas tabelas seguintes, a primeira linha indica os valores da configuração final e as restantes a diferença em dB face a essa configuração (valores negativos indicam pior qualidade). Nestas experiências, o modo preditivo foi desligado, para que se medisse apenas a parte baseada em wavelets.
+
+\paragraph{Número de níveis da wavelet.}
+Usar apenas um nível custa entre 0,9 e 4,5~dB, e não usar qualquer transformada (quantizar diretamente os píxeis) custa entre 6 e 11~dB. A partir de três níveis as diferenças são inferiores a 0,15~dB, pelo que se usam até cinco níveis, escolhidos automaticamente consoante a dimensão da imagem.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lcccccc}
+\toprule
+& \multicolumn{3}{c}{PGM (bpp)} & \multicolumn{3}{c}{PPM (bpp)} \\
+Variante & 0,25 & 0,5 & 1,0 & 0,5 & 1,0 & 2,0 \\
+\midrule
+5 níveis (final) & 32,21 & 35,89 & 41,06 & 31,87 & 34,86 & 38,29 \\
+3 níveis & $-0{,}02$ & $+0{,}01$ & $+0{,}01$ & $-0{,}13$ & $-0{,}05$ & $-0{,}01$ \\
+1 nível & $-4{,}00$ & $-1{,}75$ & $-0{,}93$ & $-4{,}46$ & $-3{,}16$ & $-1{,}48$ \\
+Sem wavelet & $-9{,}26$ & $-9{,}79$ & $-6{,}38$ & $-10{,}62$ & $-10{,}16$ & $-8{,}58$ \\
+\midrule
+YCbCr fixo em vez de KLT & --- & --- & --- & $-0{,}16$ & $-0{,}16$ & $-0{,}19$ \\
+RGB, sem transformada de cor & --- & --- & --- & $-2{,}53$ & $-2{,}87$ & $-2{,}95$ \\
+\midrule
+Arredondamento simples ($\lambda=0$) & $-0{,}38$ & $-0{,}39$ & $-0{,}38$ & $+0{,}10$ & $-0{,}41$ & $-0{,}46$ \\
+Um só modelo de contexto & $-0{,}13$ & $-0{,}15$ & $-0{,}16$ & $-0{,}09$ & $-0{,}09$ & $-0{,}08$ \\
+\bottomrule
+\end{tabular}
+\caption{PSNR médio (dB) à mesma taxa: configuração final e diferença de cada variante}
+\label{tab:exp_lossy}
+\end{table}
+
+\paragraph{Transformada de cor.}
+A KLT calculada para cada imagem ganha cerca de 0,2~dB face a um YCbCr fixo e quase 3~dB face a codificar os canais RGB diretamente. O custo é apenas o envio de nove coeficientes no cabeçalho.
+
+\paragraph{Quantização com otimização taxa-distorção.}
+Com $\lambda = 0{,}10$, a decisão taxa-distorção ganha cerca de 0,4~dB face ao arredondamento simples. Valores de $\lambda$ mais baixos (0,05) ou mais altos (0,20) são ligeiramente piores, pelo que se manteve 0,10.
+
+\paragraph{Modelação de contexto.}
+A mistura de quatro modelos adaptativos ganha entre 0,08 e 0,16~dB face a um único modelo, com um aumento de tempo de cerca de 3~ms por imagem.
+
+\paragraph{Modo preditivo e efeito de $q$.}
+Em qualidades altas, o modo híbrido escolhe frequentemente o codec preditivo. Com $q=100$, 34 das 34 imagens PPM e 6 das 7 imagens PGM são reconstruídas sem qualquer erro, e a taxa média das PPM desce de 13,3 para 10,9~bpp. Até $q=80$, a wavelet é sempre escolhida. A Tabela~\ref{tab:efeito_q} mostra que a taxa e o PSNR crescem de forma monótona com $q$.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lcccccccc}
+\toprule
+& \multicolumn{2}{c}{PGM} & \multicolumn{2}{c}{PPM} & \multicolumn{2}{c}{RAW 16 bits} \\
+$q$ & bpp & PSNR & bpp & PSNR & bpp & PSNR \\
+\midrule
+1 & 0,064 & 26,97 & 0,149 & 27,25 & 0,010 & 57,54 \\
+10 & 0,111 & 28,71 & 0,251 & 28,91 & 0,028 & 59,85 \\
+25 & 0,241 & 31,79 & 0,546 & 31,85 & 0,237 & 64,08 \\
+50 & 0,683 & 37,78 & 1,706 & 37,16 & 1,122 & 72,30 \\
+75 & 1,411 & 43,72 & 4,053 & 42,77 & 2,592 & 81,46 \\
+90 & 2,382 & 49,90 & 7,225 & 49,28 & 4,254 & 90,77 \\
+100 & 3,818 & 94,55 & 10,868 & 99,00 & 7,128 & 102,62 \\
+\bottomrule
+\end{tabular}
+\caption{Taxa e PSNR médios (dB) em função de $q$. Imagens idênticas à original contam como 99~dB}
+\label{tab:efeito_q}
+\end{table}
+
+Nas imagens RAW, o PSNR é calculado com $MAX = 65535$, mas a maioria dos píxeis tem valores muito inferiores. Por isso, estes valores não são comparáveis com os das imagens de 8 bits.
+
+\section{Exercício 7: Comparação com Outros Codecs Com Perdas}
+
+O \emph{img\_lossy} foi comparado com três codecs com perdas: JPEG (libjpeg, sem subamostragem de cor), JPEG~2000 (OpenJPEG, wavelet 9/7 irreversível) e WebP (método 4). Para cada imagem, cada codec foi executado com 12 níveis de qualidade (no JPEG~2000, 12 razões de compressão), o que dá uma curva taxa-distorção por imagem. Como cada codec produz taxas diferentes, o PSNR de cada imagem foi interpolado para taxas fixas (em escala logarítmica da taxa) e depois calculada a média. O PSNR das imagens a cores é calculado sobre os três canais em conjunto, tal como no \texttt{img\_cmp}.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{figs/rd_lossy.pdf}
+\caption{Curvas taxa-distorção médias dos quatro codecs}
+\label{fig:rd_lossy}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lcccccc}
+\toprule
+& \multicolumn{3}{c}{PGM (bpp)} & \multicolumn{3}{c}{PPM (bpp)} \\
+Codec & 0,25 & 0,5 & 1,0 & 0,5 & 1,0 & 2,0 \\
+\midrule
+Nosso & \textbf{32,24} & \textbf{35,93} & \textbf{41,07} & \textbf{30,43} & \textbf{33,27} & \textbf{36,56} \\
+JPEG 2000 & 31,53 & 35,11 & 40,14 & 28,13 & 30,85 & 34,16 \\
+WebP & 31,11 & 34,64 & 39,75 & 28,53 & 30,71 & 32,80 \\
+JPEG & 28,56 & 32,22 & 36,78 & 26,21 & 29,83 & 32,80 \\
+\bottomrule
+\end{tabular}
+\caption{PSNR médio (dB) à mesma taxa: 7 imagens PGM e 12 imagens PPM}
+\label{tab:cmp_lossy}
+\end{table}
+
+O nosso codec obteve o PSNR mais alto em todas as taxas e em ambos os conjuntos (Figura~\ref{fig:rd_lossy} e Tabela~\ref{tab:cmp_lossy}). Nas imagens em tons de cinzento, a vantagem face ao JPEG~2000 é de 0,7 a 0,9~dB. Este resultado é esperado, uma vez que ambos usam a wavelet 9/7, e a diferença vem sobretudo da quantização taxa-distorção e da modelação de contexto. Face ao JPEG, o ganho é de 3,7 a 4,3~dB, devido à ausência de blocos e à melhor compactação de energia da wavelet.
+
+Nas imagens a cores, a vantagem é maior: cerca de 2,3 a 2,4~dB face ao JPEG~2000 e 1,9 a 3,8~dB face ao WebP. Parte deste ganho vem da KLT adaptada a cada imagem (Tabela~\ref{tab:exp_lossy}). Outra parte deve-se ao facto de o WebP subamostrar a crominância (4:2:0), o que limita o PSNR máximo que consegue atingir. Nas 23 imagens Kodak de 256 cores, a ordem é semelhante: a 1~bpp, o nosso codec obtém 35,5~dB, contra 34,2~dB do WebP, 32,0~dB do JPEG e 31,4~dB do JPEG~2000.
+
+Em termos de tempo, o nosso codificador demora em média 80 a 115~ms por imagem e o descodificador 58 a 73~ms (incluindo o arranque do processo). Estes valores são da mesma ordem dos do JPEG~2000 (98 a 143~ms a codificar), mas muito superiores aos do JPEG (cerca de 2~ms), que usa uma DCT por blocos e codificação de Huffman muito mais simples. O ganho de qualidade é obtido à custa de maior complexidade, sobretudo na modelação de contexto e, em qualidades altas, na avaliação adicional do modo preditivo.
+
+Importa notar que o PSNR mede apenas o erro quadrático médio. O JPEG~2000 e o WebP podem ser afinados para qualidade percetual, e o PSNR não capta, por exemplo, artefactos de bloco ou de \emph{ringing}. Ainda assim, a métrica é adequada para comparar codecs com o mesmo objetivo de minimizar o MSE, que é o caso do nosso.
 
 
 
 
 \chapter{Conclusão}
-Conclusão.
+
+Este trabalho percorreu o processo completo de compressão de imagem, desde a análise estatística até dois codecs funcionais.
+
+As ferramentas da Parte I mostraram, de forma quantitativa, o ponto de partida: a entropia dos valores das imagens naturais está próxima dos 8 bits por amostra, mas a entropia das diferenças entre vizinhos é, em geral, 2 a 3 bits inferior. Mostraram também que os bits menos significativos se comportam como ruído. Estas observações justificam a predição na compressão sem perdas e a quantização na compressão com perdas. O \emph{img\_cmp} permitiu validar o \emph{img\_quant} e, mais tarde, medir a distorção do codec com perdas.
+
+O codec sem perdas combina predição adaptativa, transformadas de cor reversíveis, modo de paleta e codificação aritmética com modelação de contexto. Obteve a menor taxa média em todos os conjuntos de teste, com reduções de 3 a 4\% face ao melhor concorrente nas imagens naturais e de 28\% nas imagens com paleta. A descodificação reproduz o ficheiro original byte a byte em todas as imagens testadas.
+
+O codec com perdas, baseado na KLT, na wavelet CDF~9/7, na quantização taxa-distorção e num modo preditivo para qualidades altas, superou o JPEG, o JPEG~2000 e o WebP em PSNR a todas as taxas testadas, com ganhos de cerca de 0,8~dB nas imagens em tons de cinzento e mais de 2~dB nas imagens a cores face ao JPEG~2000. As experiências mostraram que os maiores contributos vêm da própria wavelet com vários níveis e da transformada de cor, enquanto a otimização taxa-distorção e a mistura de modelos acrescentam ganhos menores, mas consistentes.
+
+As principais limitações são a velocidade de descodificação, mais lenta do que a de codecs assimétricos como o PNG ou o WebP, e o facto de o codec com perdas ter sido otimizado apenas para o PSNR. Como trabalho futuro, seria interessante paralelizar a codificação por planos ou por blocos de linhas, avaliar métricas percetuais como o SSIM e comparar também com codecs mais recentes, como o JPEG XL e o JPEG-LS.
 
 
 \end{document}
