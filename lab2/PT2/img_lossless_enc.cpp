@@ -1,4 +1,5 @@
 #include <cstdio>
+#include <exception>
 
 #include "include/cli.hpp"
 #include "include/lossless.hpp"
@@ -18,7 +19,7 @@ static const char* LL_ENC_USAGE =
     "  -nopack       desativa a compactação do histograma\n"
     "  -v            imprime estatísticas\n";
 
-int main(int argc, char** argv) {
+static int run(int argc, char** argv) {
     Args a = parseArgs(argc, argv, 1, {"ct"}, {"fast", "nopal", "nopack", "v", "h", "help"});
     if (a.has("h") || a.has("help") || a.pos.size() != 2) { std::fputs(LL_ENC_USAGE, stderr); return 2; }
     LosslessParams p;
@@ -60,4 +61,14 @@ int main(int argc, char** argv) {
                     8.0 * out.size() / ((double)im.w * im.h), (double)orig / out.size());
     }
     return 0;
+}
+
+// Opções inválidas, ficheiros em falta, etc.: mensagem simples em vez de "terminate called…"
+int main(int argc, char** argv) {
+    try {
+        return run(argc, argv);
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "img_lossless_enc: erro: %s\n", e.what());
+        return 1;
+    }
 }

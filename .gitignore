@@ -1,4 +1,7 @@
 .DS_Store
+.idea/
+bin/
+build/
 
 *.aux
 *.log
@@ -7,3 +10,8 @@
 *.fls
 *.fdb_latexmk
 *.synctex.gz
+
+# notas e enunciado (não são nossos) e compilado da Parte I
+ic-notas.pdf
+lab2/trab2.pdf
+lab2/PT1/img_hist

@@ -1,4 +1,5 @@
 #include <cstdio>
+#include <exception>
 
 #include "include/cli.hpp"
 #include "include/lossy.hpp"
@@ -15,7 +16,7 @@ static const char* LY_ENC_USAGE =
     "  -nohybrid     usa sempre a codificação por wavelets (não experimenta o modo preditivo)\n"
     "  -v            imprime estatísticas\n";
 
-int main(int argc, char** argv) {
+static int run(int argc, char** argv) {
     Args a = parseArgs(argc, argv, 1, {"q"}, {"nohybrid", "v", "h", "help"});
     if (a.has("h") || a.has("help") || a.pos.size() != 2) { std::fputs(LY_ENC_USAGE, stderr); return 2; }
     LossyParams p;
@@ -32,4 +33,14 @@ int main(int argc, char** argv) {
         std::printf("%s: %d x %d, %d canal(is), q = %d: %zu -> %zu bytes (%.4f bits por píxel)\n", a.pos[0].c_str(), im.w, im.h,
                     im.nch, p.quality, im.header.size() + im.pix.size(), out.size(), 8.0 * out.size() / ((double)im.w * im.h));
     return 0;
+}
+
+// Opções inválidas, ficheiros em falta, etc.: mensagem simples em vez de "terminate called…"
+int main(int argc, char** argv) {
+    try {
+        return run(argc, argv);
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "img_lossy_enc: erro: %s\n", e.what());
+        return 1;
+    }
 }

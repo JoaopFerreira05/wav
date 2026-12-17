@@ -52,17 +52,17 @@
 
     \vspace{3cm}
 
-    André Reis (119814)\par
-    Guilherme Sousa (119080)\par
-    João Ferreira (Número / ID)\par
+    André Reis Nº119814\par
+    Guilherme Sousa Nº119080\par
+    João Ferreira Nº120187\par
 
     \vfill
 
-    {\large Dezembro de 2026\par}
+    {\large 17 de Dezembro de 2026\par}
 \end{titlepage}
 
 \begin{abstract}
-Codificação de imagens RAW, PGM e PPM (8 e 16 bits). A Parte I apresenta as ferramentas de análise: histograma e entropia (\emph{img\_hist}), quantização escalar (\emph{img\_quant}) e comparação de imagens (\emph{img\_cmp}). A Parte II apresenta um codec sem perdas em C++, com predição adaptativa e codificação aritmética com contexto. Este codec gera ficheiros mais pequenos do que o PNG, o JPEG~2000, o WebP e o \texttt{xz} em todos os conjuntos de imagens. A Parte III apresenta um codec com perdas (KLT, wavelet CDF~9/7, quantização taxa-distorção). À mesma taxa, obtém maior PSNR do que o JPEG, o JPEG~2000 e o WebP.
+O objetivo do trabalho passa pela codificação de imagens RAW, PGM e PPM em 8 e 16 bits. A Parte 1 foca em ferramentas de análise como histogramas e entropia (\emph{img\_hist}), quantização escalar (\emph{img\_quant}) e comparação de imagens (\emph{img\_cmp}). A Parte 2 explora a utilização de um codec sem perdas (em C++) com predição adaptativa e codificação aritmética com contexto. O codec gera também ficheiros mais pequenos do que o PNG, o JPEG~2000, o WebP e o \texttt{xz} em todos os conjuntos de imagens, e do que o JPEG~XL em todos exceto nas imagens em cinzento (0,9\%). A Parte 3 apresenta um codec com perdas (KLT, wavelet CDF~9/7, quantização taxa-distorção). Com a mesma taxa, obtém-se maior PSNR do que JPEG, o JPEG~2000 e o WebP.
 \end{abstract}
 
 \tableofcontents
@@ -232,34 +232,48 @@ Opções & \texttt{-fast} (MED), \texttt{-ct N} (transformada 0--4), \texttt{-no
 
 \section{Exercício 5: Comparação com Outros Codecs Sem Perdas}
 
-O codec foi comparado com o PNG (nível 9), o JPEG~2000 sem perdas (wavelet 5/3), o WebP sem perdas (método 4, só 8 bits) e o \texttt{xz -9}. Em todos os casos, a imagem descodificada é idêntica à original.
-
-\begin{figure}[H]
-\centering
-\includegraphics[width=0.95\textwidth]{figs/lossless_bars.pdf}
-\caption{Tamanho médio comprimido em percentagem do original (menor é melhor)}
-\label{fig:ll_bars}
-\end{figure}
+O codec foi comparado com dois codecs de imagem recentes, o JPEG~XL (\texttt{cjxl -d 0}) e o WebP sem perdas (método 4, só 8 bits), com o JPEG~2000 sem perdas (wavelet 5/3, com transformada de cor) e o PNG (nível 9), e com dois compressores genéricos, o \texttt{xz -9} (LZMA) e o \texttt{zstd -19}. Tudo foi medido com o \texttt{bench\_lossless.py} (mediana de 3 medições), que confirmou que a imagem descodificada é idêntica à original nas 46 imagens e com todos os codecs.
 
 \begin{table}[H]
 \centering\small
-\begin{tabular}{lccccc|cc}
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{lccccccc|c}
 \toprule
-Conjunto (bpp) & Nosso & PNG & JPEG 2000 & WebP & \texttt{xz -9} & Ganho* & Razão \\
+Conjunto (bpp) & Nosso & JPEG XL & WebP & JPEG 2000 & PNG & \texttt{xz -9} & \texttt{zstd -19} & Razão \\
 \midrule
-PGM (7) & \textbf{3,74} & 4,28 & 3,96 & 3,91 & 4,68 & 4\% & 2,14 \\
-PPM (12) & \textbf{12,02} & 14,88 & 14,38 & 12,36 & 16,53 & 3\% & 2,00 \\
-Kodak 256 cores (23) & \textbf{3,01} & 10,62 & 14,00 & 4,18 & 4,75 & 28\% & 7,97 \\
-RAW 16 bits (4) & \textbf{7,13} & 9,14 & 7,35 & --- & 7,67 & 3\% & 2,24 \\
-\midrule
-Tempo PPM cod./desc. (ms) & 127/118 & 104/13 & 160/136 & 482/12 & 445/64 & & \\
+PGM (7) & 3,74 & \textbf{3,71} & 3,93 & 3,96 & 4,28 & 4,68 & 5,27 & 2,14 \\
+PPM (12) & \textbf{12,02} & 12,18 & 12,40 & 13,68 & 14,88 & 16,53 & 18,26 & 2,00 \\
+Kodak 256 cores (23) & \textbf{3,01} & 4,30 & 4,20 & 11,92 & 10,66 & 4,75 & 4,92 & 7,97 \\
+RAW 16 bits (4) & \textbf{7,04} & 7,12 & --- & 7,21 & 9,13 & 7,67 & 8,24 & 2,27 \\
 \bottomrule
 \end{tabular}
-\caption{Taxa média sem perdas (bpp) e tempos. *Redução face ao melhor concorrente}
+\caption{Taxa média sem perdas (bpp; menor é melhor). Razão: tamanho original a dividir pelo do nosso codec}
 \label{tab:cmp_lossless}
 \end{table}
 
-\textbf{Análise:} o nosso codec tem a menor taxa em todos os conjuntos. Em \texttt{lena.pgm} obtém 4,13~bpp, abaixo dos 4,66 bits da entropia das diferenças (Tabela~\ref{tab:entropias}), graças à predição adaptativa e aos contextos. A grande vantagem nas imagens Kodak e em \texttt{arial.ppm} (4,37 contra 14,72~bpp do PNG) vem do modo paleta. O WebP é o concorrente mais próximo nas imagens naturais e chega a ganhar em \texttt{lena.ppm} (1,1\%). A codificação é tão rápida como a do PNG e a do JPEG~2000. A descodificação é mais lenta do que a do PNG e a do WebP, porque o codec é simétrico: repete toda a predição. Os tempos do nosso codec incluem o arranque do processo.
+\begin{table}[H]
+\centering\small
+\begin{tabular}{lcccc}
+\toprule
+& \multicolumn{2}{c}{Tempo cod./desc. (ms)} & \multicolumn{2}{c}{Memória cod./desc. (MB)} \\
+Codec & PPM & RAW 16 bits & PPM & RAW 16 bits \\
+\midrule
+Nosso & 62/55 & \textbf{247}/239 & 6,3/5,8 & \textbf{15,6}/14,8 \\
+JPEG XL & 327/24 & 832/43 & 42,1/18,3 & 170,5/55,9 \\
+WebP & 143/22 & --- & 23,6/9,7 & --- \\
+JPEG 2000 & 89/82 & 472/409 & 18,3/10,1 & 66,4/35,0 \\
+PNG & 75/12 & 1499/48 & \textbf{3,6}/\textbf{4,2} & 9,0/23,5 \\
+\texttt{xz -9} & 187/22 & 2434/112 & 75,9/4,8 & 133,3/21,3 \\
+\texttt{zstd -19} & 106/\textbf{5} & 2046/\textbf{16} & 28,0/4,5 & 80,8/\textbf{9,3} \\
+\bottomrule
+\end{tabular}
+\caption{Tempo e memória máxima médios por imagem. No nosso codec, no JPEG~XL e nos compressores genéricos, o tempo inclui o arranque do processo. Os outros correm em Python: o tempo é só o da operação e a memória é a acima de um processo Python sem trabalho}
+\label{tab:tempo_lossless}
+\end{table}
+
+\textbf{Análise:} o nosso codec tem a menor taxa média nas imagens PPM, Kodak e RAW. Nas PGM, o JPEG~XL é 0,9\% melhor em média: ganha em 4 das 7 imagens, sobretudo em \texttt{us000029.7.pgm} (7\%). Nas PPM, o nosso codec ganha 1,3\% ao JPEG~XL, embora perca em 5 das 12 imagens (até 3,9\% em \texttt{monarch.ppm}), e nas RAW ganha 1,1\%. Em \texttt{lena.pgm} obtém 4,13~bpp, abaixo dos 4,66 bits da entropia das diferenças (Tabela~\ref{tab:entropias}), graças à predição adaptativa e aos contextos. Nas imagens Kodak, com 256 cores, o modo paleta dá-lhe uma vantagem de 28\% sobre o WebP, o melhor concorrente, e ganha nas 23 imagens. Os compressores genéricos ficam atrás porque não exploram a estrutura bidimensional da imagem.
+
+Nas imagens de 16 bits, o nosso codec é o mais rápido a codificar e usa 4 a 11 vezes menos memória do que o JPEG~XL, o JPEG~2000 e o \texttt{xz}, porque só guarda algumas linhas de trabalho por plano. A descodificação é mais lenta do que a dos codecs assimétricos (JPEG~XL, WebP, PNG e \texttt{zstd}), porque o nosso codec é simétrico: repete toda a predição e a modelação de contexto.
 
 \chapter{Parte III}
 
@@ -397,13 +411,13 @@ JPEG & 28,56 & 32,22 & 36,78 & 26,21 & 29,83 & 32,80 & $\approx$2 \\
 Parte & Principal resultado \\
 \midrule
 I & A entropia das diferenças é 2--3 bits menor do que a dos valores e os LSB são quase ruído. O \texttt{img\_quant} cumpre $E_{\max}=\Delta/2$ e ganha $\approx$6~dB por bit \\
-II & Menor taxa em todos os conjuntos: $-$3--4\% nas imagens naturais e $-$28\% nas imagens com paleta face ao melhor concorrente. Reconstrução idêntica byte a byte \\
+II & Menor taxa nas imagens a cores, com paleta e de 16 bits ($-$1,3\%, $-$28\% e $-$1,1\% face ao melhor concorrente); nas PGM, o JPEG~XL é 0,9\% melhor. Muito menos memória do que os concorrentes de maior compressão. Reconstrução idêntica byte a byte \\
 III & Maior PSNR do que o JPEG, o JPEG~2000 e o WebP a todas as taxas ($+$0,8~dB PGM e $+$2,4~dB PPM face ao JPEG~2000). Os maiores contributos vêm da wavelet com vários níveis e da KLT \\
 \bottomrule
 \end{tabular}
 \caption{Resumo dos resultados}
 \end{table}
 
-As principais limitações são a descodificação simétrica, mais lenta do que a do PNG e a do WebP, e a otimização apenas para o PSNR. Como trabalho futuro, seria interessante paralelizar a codificação, avaliar o SSIM e comparar com o JPEG-LS e o JPEG XL.
+As principais limitações são a descodificação simétrica, mais lenta do que a do PNG e a do WebP, e a otimização apenas para o PSNR. Como trabalho futuro, seria interessante paralelizar a codificação, avaliar o SSIM e comparar também com o JPEG-LS.
 
 \end{document}
